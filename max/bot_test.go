@@ -150,7 +150,7 @@ func TestLangOf(t *testing.T) {
     }
 }
 
-// Start serves the webhook on Listen at the path of WebhookURL, checking the
+// Start serves the webhook on Server.Listen at the path of WebhookURL, checking the
 // secret, subscribes that URL with the same secret, and Shutdown stops the
 // server.
 func TestStartServesAndSubscribes(t *testing.T) {
@@ -161,7 +161,7 @@ func TestStartServesAndSubscribes(t *testing.T) {
     ln.Close()
     var c = &called{}
     var opt = c.handlers("s3cret")
-    opt.Token, opt.APIBaseURL, opt.Listen, opt.WebhookURL = "MAXTOKEN", f.server(t).URL, addr, "https://example.org/max/hook"
+    opt.Token, opt.APIBaseURL, opt.Server.Listen, opt.WebhookURL = "MAXTOKEN", f.server(t).URL, addr, "https://example.org/max/hook"
     if err := Start(opt); err != nil { t.Fatal(err) }
     defer Shutdown(t.Context())
     if len(f.paths) != 1 || f.paths[0] != "/subscriptions" || f.bodies[0]["secret"] != "s3cret" { t.Fatalf("subscribed %v %v", f.paths, f.bodies) }

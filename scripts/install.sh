@@ -117,21 +117,35 @@ token = "PUT-YOUR-TELEGRAM-BOT-TOKEN-HERE"
 # one the webhook server on listen accepts them on.
 webhookURL = "http://localhost:8082/bot"
 #listen = ":8082"
+# An https:// listen address serves TLS from the bot itself, with these PEM
+# files; servers sharing one address each need their own host.
+#host = ""
+#cert = ""
+#key = ""
 #api = "http://localhost:8081"
 #secret = ""
 #registerWebhook = true
 
 [telegram.app]
 #listen = "127.0.0.1:8080"
+#host = ""
+#cert = ""
+#key = ""
 
 [max]
 #token = ""
 #listen = ":8084"
+#host = ""
+#cert = ""
+#key = ""
 #webhookURL = ""
 #secret = ""
 
 [max.app]
 #listen = "127.0.0.1:8085"
+#host = ""
+#cert = ""
+#key = ""
 
 [db]
 path = "$DB"

@@ -9,6 +9,7 @@ import "time"
 import "bitnsbot/core"
 import "bitnsbot/telegram"
 import "bitnsbot/watches"
+import "bitnsbot/servers"
 
 // TestShutdownDrainsHandlersBeforeClosingStore verifies the ordering the
 // feature exists for: the webhook server is stopped first and waits for
@@ -40,7 +41,7 @@ func TestShutdownDrainsHandlersBeforeClosingStore(t *testing.T) {
         var _, listErr = watches.List()
         finished <- listErr
     }
-    if err := telegram.Start(telegram.Options{Token: "TESTTOKEN", Listen: addr, WebhookURL: "http://" + addr + "/bot", Message: slow}); err != nil {
+    if err := telegram.Start(telegram.Options{Token: "TESTTOKEN", Server: servers.Options{Listen: addr}, WebhookURL: "http://" + addr + "/bot", Message: slow}); err != nil {
         t.Fatalf("start: %v", err)
     }
     go http.Post("http://"+addr+"/bot", "application/json", strings.NewReader(`{"message":{"chat":{"id":1},"text":"/watches"}}`))

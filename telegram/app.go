@@ -18,6 +18,7 @@ import "time"
 import "bitnsbot/app"
 import "bitnsbot/logging"
 import "bitnsbot/lru"
+import "bitnsbot/servers"
 
 //go:embed app.html app.*.html
 var htmls embed.FS
@@ -529,17 +530,25 @@ func chatOf(initData string) int64 {
     return u.ID
 }
 
-// startApp serves the Mini App on addr and returns the server so Shutdown can
-// drain it before the caller closes anything it depends on. token is the bot
-// token, used only to verify initData. Bind addr to localhost: the page reaches
-// the outside world through the Cloudflare tunnel, which is what faces the
-// network — nothing here should be exposed directly. Every request is logged
-// through app.Log, in the language it is answered in.
+// startApp serves the Mini App where opt says and returns the server so
+// Shutdown can drain it before the caller closes anything it depends on. token
+// is the bot token, used only to verify initData. Bound to localhost, the page
+// reaches the outside world through a tunnel; given an https:// address and a
+// host, it serves TLS itself (see the servers package). Every request is
+// logged through app.Log, in the language it is answered in.
+func startApp(opt servers.Options, token string, src app.Source) (*servers.Server, error) {
+    var closing = make(chan struct{})
+    opt.Name = "mini app"
+    opt.OnShutdown = func() { close(closing) }
+    return servers.Serve(opt, appRoutes(token, src, closing))
+}
+
+// appRoutes is the Mini App's handler, every route startApp serves.
 //
-// Closed when the server begins shutting down, which is what lets the open
-// event streams return. Per-server rather than package-level: a second
-// startApp (the tests make several) would otherwise close the same channel
-// twice.
+// closing is closed when the server begins shutting down, which is what lets
+// the open event streams return. Per-server rather than package-level: a
+// second startApp (the tests make several) would otherwise close the same
+// channel twice.
 //
 // The list itself: the newest blocks, or — when Back asked — everything down
 // to the block the reader had opened from it.
@@ -629,9 +638,9 @@ func chatOf(initData string) int64 {
 //
 // A transaction opened from the mempool list goes Back to the list.
 //
-// Shutdown calls this before it starts waiting, so the streams end and the
-// connections go idle instead of holding it open until the deadline.
-func startApp(addr, token string, src app.Source) *http.Server {
+// Shutdown runs OnShutdown before it starts waiting, so the streams end and
+// the connections go idle instead of holding it open until the deadline.
+func appRoutes(token string, src app.Source, closing <-chan struct{}) http.Handler {
     var mux = http.NewServeMux()
     mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
         if r.URL.Path != "/" {
@@ -652,7 +661,6 @@ func startApp(addr, token string, src app.Source) *http.Server {
         w.Header().Set("Cache-Control", "public, max-age=86400")
         w.Write(sseJS)
     })
-    var closing = make(chan struct{})
     mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
         events(w, r, closing)
     })
@@ -898,15 +906,7 @@ func startApp(addr, token string, src app.Source) *http.Server {
             http.Redirect(w, r, "address?a="+url.QueryEscape(q)+"&from="+from, http.StatusSeeOther)
         }
     }))
-    var srv = &http.Server{Addr: addr, Handler: app.Log("mini app", mux, language)}
-    srv.RegisterOnShutdown(func() { close(closing) })
-    go func() {
-        logging.Status("mini app listening on %s", addr)
-        if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-            logging.Err("mini app: %v", err)
-        }
-    }()
-    return srv
+    return app.Log("mini app", mux, language)
 }
 
 // uncached renders a page that must not be served from memory — the mempool

@@ -13,7 +13,6 @@ package max
 import "context"
 import "errors"
 import "fmt"
-import "net"
 import "net/http"
 import "net/url"
 import "regexp"
@@ -22,6 +21,7 @@ import "sync"
 import "time"
 import "bitnsbot/app"
 import "bitnsbot/logging"
+import "bitnsbot/servers"
 
 // Platform is what a watch made on MAX is filed under, and what keeps a MAX
 // chat apart from a Telegram chat that happens to share its number.
@@ -41,16 +41,19 @@ type Options struct {
     Token string
     // APIBaseURL is the Bot API called, the real one when empty.
     APIBaseURL string
-    // Listen is the address the webhook server binds to; empty starts none.
-    Listen string
+    // Server is where the webhook listens — the address, and over HTTPS the
+    // host and certificate (see servers.Options); an empty Listen starts none.
+    // Its Name is set here.
+    Server servers.Options
     // WebhookURL is subscribed with MAX at start when set, and its path is the
     // one the webhook server accepts updates on — "/" when it has none.
     WebhookURL string
     // Secret, when set, is passed to MAX on subscribing and checked against
     // X-Max-Bot-Api-Secret on every update.
     Secret string
-    // AppListen is the address the Mini App binds to; empty starts none.
-    AppListen string
+    // AppServer is where the Mini App listens, as Server is the webhook's; an
+    // empty Listen starts none.
+    AppServer servers.Options
     // App is the chain data the Mini App renders, asked in Russian.
     App app.Source
     // Message is a message somebody typed: a command, or the argument a bare
@@ -76,8 +79,8 @@ var baseURL string
 
 // hookSrv and appSrv are the webhook server and the Mini App Start started,
 // nil for one it did not.
-var hookSrv *http.Server
-var appSrv *http.Server
+var hookSrv *servers.Server
+var appSrv *servers.Server
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
@@ -100,25 +103,20 @@ func Start(opt Options) error {
     mu.Lock()
     token, baseURL = opt.Token, base
     mu.Unlock()
-    if opt.Listen != "" {
+    if opt.Server.Listen != "" {
         var hookURL, err = url.Parse(opt.WebhookURL)
         if err != nil { return fmt.Errorf("webhook URL: %w", err) }
         var path = hookURL.Path
         if path == "" { path = "/" }
-        var ln, lerr = net.Listen("tcp", opt.Listen)
-        if lerr != nil { return lerr }
         var mux = http.NewServeMux()
         mux.HandleFunc(path, webhook(opt))
-        var srv = &http.Server{Handler: mux}
+        var hookOpt = opt.Server
+        hookOpt.Name = "MAX webhook " + path
+        var srv, serr = servers.Serve(hookOpt, mux)
+        if serr != nil { return serr }
         mu.Lock()
         hookSrv = srv
         mu.Unlock()
-        go func() {
-            logging.Status("MAX webhook listening on %s%s", opt.Listen, path)
-            if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-                logging.Fatal("MAX webhook listening: %v", err)
-            }
-        }()
     }
     if opt.WebhookURL != "" {
         var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
@@ -130,9 +128,10 @@ func Start(opt Options) error {
             logging.Status("MAX webhook subscribed at %s", opt.WebhookURL)
         }
     }
-    if opt.AppListen != "" {
+    if opt.AppServer.Listen != "" {
+        var srv, err = startApp(opt.AppServer, opt.Token, opt.App)
+        if err != nil { return err }
         app.Listen(notify)
-        var srv = startApp(opt.AppListen, opt.Token, opt.App)
         mu.Lock()
         appSrv = srv
         mu.Unlock()

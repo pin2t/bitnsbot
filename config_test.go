@@ -104,3 +104,72 @@ func TestConfigRejectsBadDuration(t *testing.T) {
     var path = writeConfig(t, "[db.backup]\ninterval = \"daily\"\n")
     if _, err := loadConfig(path); err == nil { t.Fatal("bad interval accepted") }
 }
+
+// TestConfigServerKeys reads listen, host, cert and key in all four server
+// sections — the bot serving TLS itself, the webhook and the Mini App of each
+// messenger sharing one address under hosts of their own.
+func TestConfigServerKeys(t *testing.T) {
+    var path = writeConfig(t, `
+[telegram]
+token = "tg"
+listen = "https://[2a03:b0c0:2:f0:0:2:4ee5:c002]:443"
+host = "testtgwh.bitnsbot.com"
+cert = "/etc/tls/tgwh.pem"
+key = "/etc/tls/tgwh.key"
+
+[telegram.app]
+listen = "https://[2a03:b0c0:2:f0:0:2:4ee5:c002]:443"
+host = "testapp.bitnsbot.com"
+cert = "/etc/tls/app.pem"
+key = "/etc/tls/app.key"
+
+[max]
+token = "max"
+listen = "https://[2a03:b0c0:2:f0:0:2:4ee5:c002]:443"
+host = "testmaxwh.bitnsbot.com"
+cert = "/etc/tls/maxwh.pem"
+key = "/etc/tls/maxwh.key"
+
+[max.app]
+listen = "https://[2a03:b0c0:2:f0:0:2:4ee5:c002]:443"
+host = "testmaxapp.bitnsbot.com"
+cert = "/etc/tls/maxapp.pem"
+key = "/etc/tls/maxapp.key"
+`)
+    var c, err = loadConfig(path)
+    if err != nil { t.Fatal(err) }
+    var want = listen{Listen: "https://[2a03:b0c0:2:f0:0:2:4ee5:c002]:443", Host: "testtgwh.bitnsbot.com", Cert: "/etc/tls/tgwh.pem", Key: "/etc/tls/tgwh.key"}
+    if c.Telegram.listen != want { t.Errorf("telegram = %+v", c.Telegram.listen) }
+    if c.Telegram.App.Host != "testapp.bitnsbot.com" || c.Telegram.App.Cert != "/etc/tls/app.pem" || c.Telegram.App.Key != "/etc/tls/app.key" { t.Errorf("telegram.app = %+v", c.Telegram.App) }
+    if c.Max.Host != "testmaxwh.bitnsbot.com" || c.Max.Cert != "/etc/tls/maxwh.pem" { t.Errorf("max = %+v", c.Max.listen) }
+    if c.Max.App.Host != "testmaxapp.bitnsbot.com" || c.Max.App.Key != "/etc/tls/maxapp.key" { t.Errorf("max.app = %+v", c.Max.App) }
+    var opt = c.Telegram.App.options("telegram.app")
+    if opt.Name != "telegram.app" || opt.Listen != want.Listen || opt.Host != "testapp.bitnsbot.com" || opt.Cert != "/etc/tls/app.pem" || opt.Key != "/etc/tls/app.key" { t.Errorf("options = %+v", opt) }
+}
+
+// TestConfigRefusesBadServers checks that the servers are checked as the file
+// is read: https:// without a certificate, a certificate on a plain address,
+// two servers sharing an address without a host each, and two answering one
+// host, each fail naming the section.
+func TestConfigRefusesBadServers(t *testing.T) {
+    var cases = map[string]string{
+        "telegram.app": "[telegram]\ntoken = \"t\"\n[telegram.app]\nlisten = \"https://127.0.0.1:443\"\ncert = \"/c\"\n",
+        "max": "[max]\ntoken = \"m\"\nlisten = \"127.0.0.1:80\"\ncert = \"/c\"\nkey = \"/k\"\n",
+        "each needs a host": "[telegram]\ntoken = \"t\"\nlisten = \"127.0.0.1:8443\"\nhost = \"a.example.org\"\n[telegram.app]\nlisten = \"127.0.0.1:8443\"\n",
+        "both answer": "[telegram]\ntoken = \"t\"\nlisten = \"127.0.0.1:8443\"\nhost = \"a.example.org\"\n[max]\ntoken = \"m\"\nlisten = \"127.0.0.1:8443\"\nhost = \"a.example.org\"\n",
+    }
+    for want, text := range cases {
+        var _, err = loadConfig(writeConfig(t, text))
+        if err == nil || !strings.Contains(err.Error(), want) { t.Errorf("%q: error = %v, want it to mention %q", text, err, want) }
+    }
+}
+
+// TestConfigSharesAddressByHost checks that servers on one address with a host
+// each load, and that a messenger with no token is not checked, since neither
+// of its servers starts.
+func TestConfigSharesAddressByHost(t *testing.T) {
+    var shared = "[telegram]\ntoken = \"t\"\nlisten = \"127.0.0.1:8443\"\nhost = \"hook.example.org\"\n[telegram.app]\nlisten = \"127.0.0.1:8443\"\nhost = \"app.example.org\"\n"
+    if _, err := loadConfig(writeConfig(t, shared)); err != nil { t.Errorf("shared by host: %v", err) }
+    var idle = "[max]\nlisten = \"127.0.0.1:8443\"\n[max.app]\nlisten = \"127.0.0.1:8443\"\n"
+    if _, err := loadConfig(writeConfig(t, idle)); err != nil { t.Errorf("a messenger with no token was checked: %v", err) }
+}
