@@ -111,14 +111,14 @@ func main() {
         if err := telegram.Start(telegram.Options{
             Token:       cfg.Telegram.Token,
             APIBaseURL:  cfg.Telegram.API,
-            Listen:      cfg.Telegram.Listen,
+            Server:      cfg.Telegram.listen.options(""),
             WebhookURL:  cfg.Telegram.WebhookURL,
             Secret:      cfg.Telegram.Secret,
             Register:    cfg.Telegram.RegisterWebhook,
             Menus:       menus(),
             Message:     message,
             Callback:    callback,
-            AppListen:   cfg.Telegram.App.Listen,
+            AppServer:   cfg.Telegram.App.options(""),
             App:         appSource{platform: telegram.Platform},
         }); err != nil {
             logging.Fatal("Telegram: %v", err)
@@ -128,10 +128,10 @@ func main() {
     if cfg.Max.Token != "" {
         if err := max.Start(max.Options{
             Token:      cfg.Max.Token,
-            Listen:     cfg.Max.Listen,
+            Server:     cfg.Max.listen.options(""),
             WebhookURL: cfg.Max.WebhookURL,
             Secret:     cfg.Max.Secret,
-            AppListen:  cfg.Max.App.Listen,
+            AppServer:  cfg.Max.App.options(""),
             App:        appSource{platform: max.Platform},
             Message:    message,
             Callback:   callback,

@@ -15,6 +15,7 @@ import "time"
 import _ "embed"
 import "bitnsbot/app"
 import "bitnsbot/logging"
+import "bitnsbot/servers"
 import "bitnsbot/lru"
 
 // page is the whole MAX Mini App: one HTML file whose script renders every tab
@@ -305,24 +306,19 @@ type watchState struct {
     Error bool
 }
 
-// startApp serves the MAX Mini App on addr and returns the server, so Shutdown
-// can drain it before the caller closes anything it depends on. token is the MAX bot
-// token, used only to verify the launch data. Bind addr to localhost and put a
-// tunnel in front, as with the Telegram Mini App.
+// startApp serves the MAX Mini App where opt says and returns the server, so
+// Shutdown can drain it before the caller closes anything it depends on. token
+// is the MAX bot token, used only to verify the launch data. Bound to localhost,
+// a tunnel in front faces the network, as with the Telegram Mini App; given an
+// https:// address and a host, it serves TLS itself.
 //
-// Shutdown runs the hook before it starts waiting, so the open event streams
+// Shutdown runs OnShutdown before it starts waiting, so the open event streams
 // end instead of holding it open until the deadline.
-func startApp(addr, token string, src app.Source) *http.Server {
+func startApp(opt servers.Options, token string, src app.Source) (*servers.Server, error) {
     var closing = make(chan struct{})
-    var srv = &http.Server{Addr: addr, Handler: routes(token, src, closing)}
-    srv.RegisterOnShutdown(func() { close(closing) })
-    go func() {
-        logging.Status("MAX mini app listening on %s", addr)
-        if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-            logging.Err("max app: %v", err)
-        }
-    }()
-    return srv
+    opt.Name = "MAX mini app"
+    opt.OnShutdown = func() { close(closing) }
+    return servers.Serve(opt, routes(token, src, closing))
 }
 
 // routes is the Mini App's handler. The data comes from src, the same methods

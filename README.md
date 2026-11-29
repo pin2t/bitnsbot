@@ -36,17 +36,22 @@ Every other setting lives in a TOML file. A key left out keeps its default; an u
 | | `cookie` | | Path to Bitcoin Core's `.cookie` file |
 | | `zmq` | | ZMQ endpoints publishing `hashblock`, `rawtx` and `sequence` |
 | `[telegram]` | `token` | | Telegram bot token (it or `max.token` is required) |
-| | `listen` | `:8082` | Address the webhook server listens on |
+| | `listen` | `:8082` | Address the webhook server listens on: `host:port` or `http://host:port`<br>for plain HTTP behind a proxy or tunnel, `https://host:port` to serve TLS itself |
+| | `host` | | Host name the server answers; required when servers share an address |
+| | `cert`, `key` | | PEM certificate and key files; required by an `https://` address |
 | | `webhookURL` | | URL the Bot API server should send updates to;<br>its path is the one the webhook server accepts them on |
 | | `api` | `http://localhost:8081` | Base URL of the local `telegram-bot-api` server |
 | | `secret` | | Optional secret checked against the<br>`X-Telegram-Bot-Api-Secret-Token` header |
 | | `registerWebhook` | `true` | Call `setWebhook` on startup |
 | `[telegram.app]` | `listen` | `127.0.0.1:8080` | Telegram Mini App address (empty disables it) |
+| | `host`, `cert`, `key` | | As in `[telegram]` |
 | `[max]` | `token` | | MAX bot token |
 | | `listen` | `:8084` | Address the MAX webhook server listens on |
+| | `host`, `cert`, `key` | | As in `[telegram]` |
 | | `webhookURL` | | Public URL MAX sends updates to |
 | | `secret` | | Optional secret checked on every MAX update |
 | `[max.app]` | `listen` | `127.0.0.1:8085` | MAX Mini App address (empty disables it) |
+| | `host`, `cert`, `key` | | As in `[telegram]` |
 | `[db]` | `path` | `bitnsbot.db` | Path to the database |
 | `[db.backup]` | `path` | | Path to copy the database to periodically<br>(empty disables backups) |
 | | `interval` | `24h` | How old the backup may get |
@@ -76,6 +81,23 @@ path = "bitnsbot.db"
 [db.backup]
 path = "/var/backups/bitnsbot.db"
 interval = "24h"
+```
+
+To serve HTTPS from the bot itself, with only DNS in front of it, give each server an `https://` address, a certificate, and — when several share one address — a host name each; requests are routed by their `Host` header and the certificate is chosen by SNI. A renewed certificate written over the files is picked up at the next connection, with no restart.
+
+```toml
+[telegram]
+listen = "https://[2001:db8::1]:443"
+host = "hook.example.org"
+cert = "/etc/letsencrypt/live/hook.example.org/fullchain.pem"
+key = "/etc/letsencrypt/live/hook.example.org/privkey.pem"
+webhookURL = "https://hook.example.org/bot"
+
+[telegram.app]
+listen = "https://[2001:db8::1]:443"
+host = "app.example.org"
+cert = "/etc/letsencrypt/live/app.example.org/fullchain.pem"
+key = "/etc/letsencrypt/live/app.example.org/privkey.pem"
 ```
 
 #### Running

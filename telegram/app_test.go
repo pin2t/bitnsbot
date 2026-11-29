@@ -17,6 +17,7 @@ import "strings"
 import "testing"
 import "time"
 import "bitnsbot/app"
+import "bitnsbot/servers"
 
 // signInitData produces the payload Telegram would hand the webview, so the
 // tests exercise the real signature rather than a stub.
@@ -368,9 +369,8 @@ func liveNetwork() app.Network {
         Blocks: "963 166", Size: "869 GB", Nodes: "31 751", Txs: "1.4 B", Addresses: "1.5 B"}
 }
 
-// handler returns the routes startApp wires. startApp inlines the routing and always
-// launches a listener, so tests take its Handler and drive it with a recorder
-// rather than over a socket; the ephemeral listener is closed via t.Cleanup.
+// handler returns the routes startApp serves, for a test to drive with a
+// recorder rather than over a socket; the event streams end at t.Cleanup.
 //
 // The rendered-card caches are package state shared across tests, so each
 // test starts from empty rather than seeing the previous one's fixture.
@@ -378,9 +378,9 @@ func handler(t *testing.T, token string, src app.Source) http.Handler {
     invalidateAll()
     watched = map[int64]map[string]bool{}
     aliases = map[int64]map[string]string{}
-    var srv = startApp("127.0.0.1:0", token, src)
-    t.Cleanup(func() { srv.Close() })
-    return srv.Handler
+    var closing = make(chan struct{})
+    t.Cleanup(func() { close(closing) })
+    return appRoutes(token, src, closing)
 }
 
 // failingSource stands in for a store that cannot save, so the button's error
@@ -1974,8 +1974,9 @@ func TestShutdownDoesNotWaitForEventStreams(t *testing.T) {
     var addr = probe.Addr().String()
     probe.Close()
     invalidateAll()
-    var srv = startApp(addr, "TESTTOKEN", fakeSource{f: liveFees()}.options())
-    t.Cleanup(func() { srv.Close() })
+    var srv, serr = startApp(servers.Options{Listen: addr}, "TESTTOKEN", fakeSource{f: liveFees()}.options())
+    if serr != nil { t.Fatalf("start: %v", serr) }
+    t.Cleanup(func() { srv.Shutdown(context.Background()) })
     var before = subscribes()
     var resp *http.Response
     var deadline = time.Now().Add(5 * time.Second)

@@ -9,9 +9,11 @@
 // through Send. The package holds the process's one Bot API
 // connection in package variables, the way core holds its one node.
 //
-// The bot runs behind a self-hosted telegram-bot-api server on localhost, which
-// owns the HTTPS conversation with Telegram, so the webhook server here is
-// plain HTTP.
+// The bot usually runs behind a self-hosted telegram-bot-api server on
+// localhost, which owns the HTTPS conversation with Telegram, so the webhook
+// server is plain HTTP; given an https:// address it serves TLS itself, through
+// the servers package, which is also what lets the webhook and the Mini App
+// share one address under different hosts.
 package telegram
 
 import "bytes"
@@ -21,7 +23,6 @@ import "encoding/json"
 import "errors"
 import "fmt"
 import "io"
-import "net"
 import "net/http"
 import "net/url"
 import "sort"
@@ -30,6 +31,7 @@ import "sync"
 import "time"
 import "bitnsbot/app"
 import "bitnsbot/logging"
+import "bitnsbot/servers"
 
 // Platform is what a watch made on Telegram is filed under, and what keeps a
 // Telegram chat apart from a MAX chat that happens to share its number.
@@ -51,8 +53,10 @@ type Options struct {
     Token string
     // APIBaseURL is the Bot API server called.
     APIBaseURL string
-    // Listen is the address the webhook server binds to; empty starts none.
-    Listen string
+    // Server is where the webhook listens — the address, and over HTTPS the
+    // host and certificate (see servers.Options); an empty Listen starts none.
+    // Its Name is set here.
+    Server servers.Options
     // WebhookURL is the URL registered with setWebhook, and its path the one
     // the webhook server accepts updates on ("/" when it has none).
     WebhookURL string
@@ -73,9 +77,10 @@ type Options struct {
     Message func(platform string, chat int64, name, text, lang string, body []byte)
     // Callback is a tapped inline-keyboard button, data the full id it carried.
     Callback func(platform string, chat int64, name, data, lang string, body []byte)
-    // AppListen is the address the Mini App binds to; empty starts none. Bind
-    // it to localhost: the Cloudflare tunnel is what faces the network.
-    AppListen string
+    // AppServer is where the Mini App listens, as Server is the webhook's; an
+    // empty Listen starts none. Bound to localhost, a tunnel in front faces the
+    // network; an https:// address with a host faces it directly.
+    AppServer servers.Options
     // App is the chain data the Mini App renders. The launch data Telegram
     // signs for it is verified with Token.
     App app.Source
@@ -93,8 +98,8 @@ var baseURL string
 
 // server and appSrv are the webhook server and the Mini App Start started, nil
 // for one it did not.
-var server *http.Server
-var appSrv *http.Server
+var server *servers.Server
+var appSrv *servers.Server
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
@@ -137,29 +142,25 @@ func Start(opt Options) error {
             logging.Status("command menu registered: %d commands, language %q", len(opt.Menus[lang]), lang)
         }
     }
-    if opt.Listen != "" {
+    if opt.Server.Listen != "" {
         var hookURL, err = url.Parse(opt.WebhookURL)
         if err != nil { return fmt.Errorf("webhook URL: %w", err) }
         var path = hookURL.Path
         if path == "" { path = "/" }
-        var ln, lerr = net.Listen("tcp", opt.Listen)
-        if lerr != nil { return lerr }
         var mux = http.NewServeMux()
         mux.HandleFunc(path, webhook(opt))
-        var srv = &http.Server{Handler: mux}
+        var hookOpt = opt.Server
+        hookOpt.Name = "Telegram webhook " + path
+        var srv, serr = servers.Serve(hookOpt, mux)
+        if serr != nil { return serr }
         mu.Lock()
         server = srv
         mu.Unlock()
-        go func() {
-            logging.Status("listening on %s%s", opt.Listen, path)
-            if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-                logging.Fatal("error listening: %v", err)
-            }
-        }()
     }
-    if opt.AppListen != "" {
+    if opt.AppServer.Listen != "" {
+        var srv, err = startApp(opt.AppServer, opt.Token, opt.App)
+        if err != nil { return err }
         app.Listen(notify)
-        var srv = startApp(opt.AppListen, opt.Token, opt.App)
         mu.Lock()
         appSrv = srv
         mu.Unlock()

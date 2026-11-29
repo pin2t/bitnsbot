@@ -16,6 +16,7 @@ import "bitnsbot/max"
 import "bitnsbot/rates"
 import "bitnsbot/txwatches"
 import "bitnsbot/watches"
+import "bitnsbot/servers"
 
 // fakeMax stands in for the MAX Bot API, recording each request's path,
 // Authorization header and decoded body.
@@ -84,7 +85,7 @@ func TestMaxWebhookRunsCommands(t *testing.T) {
     var addr = ln.Addr().String()
     ln.Close()
     core.Reset()
-    if err := max.Start(max.Options{Token: "MAXTOKEN", APIBaseURL: f.server(t).URL, Listen: addr,
+    if err := max.Start(max.Options{Token: "MAXTOKEN", APIBaseURL: f.server(t).URL, Server: servers.Options{Listen: addr},
         Message: message, Callback: callback, Started: started}); err != nil {
         t.Fatal(err)
     }

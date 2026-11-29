@@ -12,6 +12,7 @@ import "sync"
 import "testing"
 import "time"
 import "bitnsbot/app"
+import "bitnsbot/servers"
 
 // fakeAPI stands in for the Bot API server, recording each method called and
 // its decoded body, and answering every call ok.
@@ -128,7 +129,7 @@ func TestSendButtons(t *testing.T) {
 }
 
 // Start registers the webhook with its secret, publishes each language's menu
-// in a fixed order, and serves updates on Listen at WebhookURL's path until
+// in a fixed order, and serves updates on Server.Listen at WebhookURL's path until
 // Shutdown. Registering with no URL would remove the webhook, so it is refused.
 func TestStartRegistersAndServes(t *testing.T) {
     var f = &fakeAPI{}
@@ -138,7 +139,7 @@ func TestStartRegistersAndServes(t *testing.T) {
     ln.Close()
     var c = &called{}
     var opt = c.options("s3cret")
-    opt.Token, opt.APIBaseURL, opt.Listen = "T", f.server(t).URL, addr
+    opt.Token, opt.APIBaseURL, opt.Server.Listen = "T", f.server(t).URL, addr
     opt.Register, opt.WebhookURL = true, "https://example.org/bot"
     opt.Menus = map[string][]Command{"ru": {{"start", "показать"}}, "": {{"start", "show"}}}
     if err := Start(opt); err != nil { t.Fatal(err) }
@@ -157,7 +158,39 @@ func TestStartRegistersAndServes(t *testing.T) {
     if err := Start(Options{Token: "T", APIBaseURL: f.server(t).URL, Register: true}); err == nil { t.Fatal("registered a webhook with no URL") }
 }
 
-// Start serves the Mini App on AppListen from the data App supplies, and
+// The webhook and the Mini App can share one address, each answering its own
+// host: an update reaches the webhook by its host, the page by the app's, and
+// neither host reaches the other's routes.
+func TestStartSharesAnAddressByHost(t *testing.T) {
+    var ln, err = net.Listen("tcp", "127.0.0.1:0")
+    if err != nil { t.Fatal(err) }
+    var addr = ln.Addr().String()
+    ln.Close()
+    invalidateAll()
+    var c = &called{}
+    var opt = c.options("")
+    opt.Token, opt.WebhookURL = "TESTTOKEN", "https://hook.example.org/bot"
+    opt.Server = servers.Options{Listen: addr, Host: "hook.example.org"}
+    opt.AppServer = servers.Options{Listen: addr, Host: "app.example.org"}
+    opt.App = fakeSource{f: liveFees()}.options()
+    if err := Start(opt); err != nil { t.Fatal(err) }
+    defer Shutdown(t.Context())
+    var do = func(method, host, path, body string) int {
+        t.Helper()
+        var req, _ = http.NewRequest(method, "http://"+addr+path, strings.NewReader(body))
+        req.Host = host
+        var resp, derr = http.DefaultClient.Do(req)
+        if derr != nil { t.Fatal(derr) }
+        resp.Body.Close()
+        return resp.StatusCode
+    }
+    if code := do(http.MethodPost, "hook.example.org", "/bot", `{"message":{"chat":{"id":1},"text":"/fees"}}`); code != http.StatusOK || strings.Join(c.what, "|") != "tg message 1 unknown /fees " { t.Fatalf("webhook: %d, handled %q", code, c.what) }
+    if code := do(http.MethodGet, "app.example.org", "/", ""); code != http.StatusOK { t.Fatalf("app page: %d", code) }
+    if code := do(http.MethodPost, "app.example.org", "/bot", `{}`); code == http.StatusOK { t.Fatal("the app's host reached the webhook") }
+    if code := do(http.MethodGet, "hook.example.org", "/", ""); code == http.StatusOK { t.Fatal("the webhook's host reached the app") }
+}
+
+// Start serves the Mini App on AppServer.Listen from the data App supplies, and
 // registers it for what app.Notify announces: an event reaches a page's open
 // stream. Shutdown stops it along with the webhook.
 func TestStartServesTheMiniApp(t *testing.T) {
@@ -166,7 +199,7 @@ func TestStartServesTheMiniApp(t *testing.T) {
     var addr = ln.Addr().String()
     ln.Close()
     invalidateAll()
-    if err := Start(Options{Token: "TESTTOKEN", AppListen: addr, App: fakeSource{f: liveFees()}.options()}); err != nil { t.Fatal(err) }
+    if err := Start(Options{Token: "TESTTOKEN", AppServer: servers.Options{Listen: addr}, App: fakeSource{f: liveFees()}.options()}); err != nil { t.Fatal(err) }
     defer Shutdown(t.Context())
     var resp *http.Response
     var deadline = time.Now().Add(2 * time.Second)
