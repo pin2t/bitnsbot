@@ -30,8 +30,7 @@ func set(t *testing.T, handle *sql.DB, name string, v int64) {
     if err := tx.Commit(); err != nil { t.Fatal(err) }
 }
 
-// Init runs on every start, so repeating it must never disturb a place already
-// stored — and a scan advancing its place must not add a second row for itself.
+// A repeated Init leaves the stored places alone, and a scan has one row.
 func TestInitLeavesStoredCursorsAlone(t *testing.T) {
     var handle = open(t)
     set(t, handle, AddrStat, 900)
@@ -46,8 +45,7 @@ func TestInitLeavesStoredCursorsAlone(t *testing.T) {
     if n != 1 { t.Errorf("%d rows for one scan, want 1 — a place is updated, not appended", n) }
 }
 
-// A fresh database has no cursors at all: a scan that has never run is not one
-// that stopped at height 0, and each picks its own starting point.
+// A fresh database has no places.
 func TestFreshDatabaseHasNoCursors(t *testing.T) {
     open(t)
     for _, name := range []string{Miners, AddrStat} {
@@ -57,8 +55,7 @@ func TestFreshDatabaseHasNoCursors(t *testing.T) {
     }
 }
 
-// Set takes the caller's transaction so a scan commits its place with the batch
-// that reached it — a rollback must take both or neither.
+// A rolled-back transaction leaves the place where it was.
 func TestSetIsPartOfTheCallersTransaction(t *testing.T) {
     var handle = open(t)
     var tx, err = handle.Begin()
@@ -72,7 +69,7 @@ func TestSetIsPartOfTheCallersTransaction(t *testing.T) {
     get(t, Miners, 500)
 }
 
-// A deleted row forgets a place, so the scan starts from its own beginning again.
+// A deleted row forgets the place.
 func TestDeleteForgetsAPlace(t *testing.T) {
     var handle = open(t)
     set(t, handle, AddrStat, 700)

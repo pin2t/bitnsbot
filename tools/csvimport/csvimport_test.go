@@ -7,8 +7,7 @@ import "path/filepath"
 import "strings"
 import "testing"
 
-// csvFile writes a CSV of the given lines into a temp directory and returns its
-// path, so a test names the table it wants by naming the file.
+// csvFile writes a CSV file of the given name and lines into a temp directory.
 func csvFile(t *testing.T, name string, lines ...string) string {
     t.Helper()
     var path = filepath.Join(t.TempDir(), name)
@@ -24,9 +23,7 @@ func testDB(t *testing.T) *sql.DB {
     return db
 }
 
-// dump reads a two-column table back as text, which is what every assertion
-// here is really about: the rows that ended up on disk, not what the importer
-// counted.
+// dump reads a two-column table back as text.
 func dump(t *testing.T, db *sql.DB, name string) map[string]string {
     t.Helper()
     var rows, err = db.Query("select * from " + quote(name))
@@ -52,9 +49,7 @@ func TestCsvImport(t *testing.T) {
     if len(got) != 2 { t.Fatalf("table holds %d rows, want 2", len(got)) }
 }
 
-// A value is stored as the text the file holds, not as whatever SQLite could read
-// it as: a table this tool created has no column types to convert it by, so a
-// leading zero survives.
+// A value is stored as the text the file holds.
 func TestCsvImportKeepsTheText(t *testing.T) {
     var db = testDB(t)
     var path = csvFile(t, "active.csv", "key,value", "0001,0002")
@@ -76,8 +71,7 @@ func TestCsvImportTableFromFileName(t *testing.T) {
     }
 }
 
-// A name that is not a plain identifier still has to reach SQLite as one name,
-// since a file name is whatever somebody called the file.
+// A name that is not a plain identifier is quoted.
 func TestCsvImportQuotesNames(t *testing.T) {
     var db = testDB(t)
     var path = csvFile(t, `blocks-stat.csv`, `Key,"the ""value"""`, "a,1")
@@ -85,8 +79,7 @@ func TestCsvImportQuotesNames(t *testing.T) {
     if got := dump(t, db, "blocks-stat"); got["a"] != "1" { t.Fatalf("table holds %v", got) }
 }
 
-// The header names the columns, so a file can land in a table the bot already
-// has, where the table's own types apply.
+// A file can be imported into an existing table, whose column types apply.
 func TestCsvImportIntoAnExistingTable(t *testing.T) {
     var db = testDB(t)
     if _, err := db.Exec(`create table rich (addr TEXT PRIMARY KEY, balance INTEGER NOT NULL)`); err != nil { t.Fatal(err) }
@@ -98,8 +91,7 @@ func TestCsvImportIntoAnExistingTable(t *testing.T) {
     if balance != 5000000000 || kind != "integer" { t.Errorf("balance is %s %d", kind, balance) }
 }
 
-// A header naming a column the table does not have is a file meant for some other
-// table, and must not write a row of it.
+// A column the table does not have is an error, and no row is written.
 func TestCsvImportRejectsAnUnknownColumn(t *testing.T) {
     var db = testDB(t)
     if _, err := db.Exec(`create table rich (addr TEXT PRIMARY KEY, balance INTEGER NOT NULL)`); err != nil { t.Fatal(err) }
@@ -109,9 +101,7 @@ func TestCsvImportRejectsAnUnknownColumn(t *testing.T) {
     if err := db.QueryRow(`select count(*) from rich`).Scan(&n); err != nil || n != 0 { t.Errorf("rich holds %d rows (%v)", n, err) }
 }
 
-// A second import must merge: a key the file names is overwritten, one it does
-// not is left where it was. That is the whole difference between this and a
-// reload, so it is asserted on the table rather than on the counts alone.
+// A second import overwrites the keys it names and leaves the others.
 func TestCsvImportMerges(t *testing.T) {
     var db = testDB(t)
     var first = csvFile(t, "rich.csv", "key,value", "a,1", "b,2")
@@ -125,8 +115,7 @@ func TestCsvImportMerges(t *testing.T) {
     if len(got) != 3 { t.Fatalf("table holds %d rows, want 3", len(got)) }
 }
 
-// A header of nothing but the key has no value to overwrite, so a key already
-// there is counted and left alone rather than failing the import.
+// A file with only a key column leaves existing rows as they are.
 func TestCsvImportKeysOnly(t *testing.T) {
     var db = testDB(t)
     var first = csvFile(t, "addrs.csv", "addr", "a", "b")
@@ -139,8 +128,7 @@ func TestCsvImportKeysOnly(t *testing.T) {
     if err := db.QueryRow(`select count(*) from addrs`).Scan(&n); err != nil || n != 3 { t.Errorf("addrs holds %d rows (%v)", n, err) }
 }
 
-// Committing per batch is what lets a chain-sized file through, so every row
-// still has to land when the file is longer than one.
+// Every row of a file longer than one batch is imported.
 func TestCsvImportBatches(t *testing.T) {
     var db = testDB(t)
     var lines = []string{"key,value"}
@@ -184,9 +172,7 @@ func TestCsvImportRejectsBadInput(t *testing.T) {
     }
 }
 
-// A row that fails mid-file leaves the batches before it committed, which is
-// what makes re-running the fixed file the recovery — so the rows that did land
-// must be readable rather than lost in an aborted transaction.
+// A row that fails leaves the batches before it committed.
 func TestCsvImportKeepsCommittedBatches(t *testing.T) {
     var db = testDB(t)
     var old = *batch

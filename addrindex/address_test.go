@@ -4,10 +4,7 @@ import "encoding/hex"
 import "strings"
 import "testing"
 
-// The published RIPEMD-160 vectors. Nothing else in this repo hashes with it, so
-// a mistake here would surface only as wrong addresses in the database.
-//
-// a message that spans two blocks, where the padding lands in the second
+// The hash matches the published RIPEMD-160 vectors.
 func TestRipemd160Vectors(t *testing.T) {
     for _, c := range []struct{ in, want string }{
         {"", "9c1185a5c5e9fc54612808977ee8f548b2258d31"},
@@ -26,16 +23,7 @@ func TestRipemd160Vectors(t *testing.T) {
     }
 }
 
-// Real, well-known addresses: each script is what the chain actually carries and
-// each address is what the world knows it as.
-//
-// the genesis coinbase, a bare public key — Core reports the P2PKH form
-//
-// Satoshi's other well-known address, as a P2PKH script
-//
-// BIP-173's own examples
-//
-// BIP-350's taproot example, which is bech32m rather than bech32
+// Known scripts encode to their known addresses.
 func TestScriptAddress(t *testing.T) {
     for _, c := range []struct{ name, script, want string }{
         {"P2PK", "4104678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5fac",
@@ -57,9 +45,7 @@ func TestScriptAddress(t *testing.T) {
     }
 }
 
-// P2SH has its own version byte, so it must not come out as a P2PKH address.
-//
-// cross-checked against an independent base58check implementation
+// A P2SH script encodes with its own version byte.
 func TestScriptAddressP2SH(t *testing.T) {
     var script, _ = hex.DecodeString("a91474f209f6ea907e2ea48f74fae05782ae8a66525787")
     var got = Address(script)
@@ -71,7 +57,7 @@ func TestScriptAddressP2SH(t *testing.T) {
     }
 }
 
-// Anything that pays to no address must say so rather than inventing one.
+// A script with no address gives none.
 func TestScriptAddressNonStandard(t *testing.T) {
     for _, c := range []struct{ name, script string }{
         {"OP_RETURN", "6a0b68656c6c6f20776f726c64"},
@@ -88,13 +74,8 @@ func TestScriptAddressNonStandard(t *testing.T) {
     }
 }
 
-// Witness versions past 0 use bech32m, and a v0 program is only ever 20 or 32
-// bytes — the two rules BIP-350 turns on.
-//
-// v0 with a 22-byte program is not a valid v0 output
-//
-// v1 with 32 bytes is taproot and encodes with the bech32m constant, which
-// makes it differ from the same program read as v0
+// Version 0 programs use bech32 and are 20 or 32 bytes long, and later
+// versions use bech32m.
 func TestWitnessRules(t *testing.T) {
     var bad, _ = hex.DecodeString("0016" + strings.Repeat("00", 22))
     if got := Address(bad); got != "" {

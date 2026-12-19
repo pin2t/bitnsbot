@@ -30,7 +30,7 @@ func TestRateParsers(t *testing.T) {
     }
 }
 
-// the y=0 early sample is skipped
+// The history is parsed and its zero-price days skipped.
 func TestParseRateHistory(t *testing.T) {
     var body = []byte(`{"status":"ok","values":[{"x":1230940800,"y":0.0},{"x":1420070400,"y":320.19},{"x":1783987200,"y":62242.32}]}`)
     var records, err = parseHistory(body)
@@ -45,9 +45,7 @@ func TestParseRateHistory(t *testing.T) {
     }
 }
 
-// the backfilled old sample is retrievable for a tx around that time
-//
-// a second call is a no-op: deep history now exists, so no re-download
+// The history is backfilled once, and a second call fetches nothing.
 func TestBackfillRates(t *testing.T) {
     openTestDB(t)
     var old = time.Now().Add(-5 * 365 * 24 * time.Hour).Unix()
@@ -70,15 +68,7 @@ func TestBackfillRates(t *testing.T) {
     }
 }
 
-// Last returns the newest
-//
-// exact and nearest-time lookups
-//
-// 1m from 200 vs 4m from 100
-//
-// after all, within tolerance
-//
-// far outside the recorded window → unavailable
+// Last returns the newest sample and At the nearest one within tolerance.
 func TestRateStorage(t *testing.T) {
     openTestDB(t)
     var base = time.Now().Truncate(time.Second)
@@ -102,11 +92,7 @@ func TestRateStorage(t *testing.T) {
     }
 }
 
-// a failing source is excluded from the average
-//
-// 60000
-//
-// fails (500)
+// The rate stored is the average of the sources that succeeded.
 func TestUpdateRatesAverages(t *testing.T) {
     openTestDB(t)
     var body = func(s string) *httptest.Server {
@@ -145,10 +131,7 @@ func TestUpdateRatesAverages(t *testing.T) {
     }
 }
 
-// The market snapshot is the one figure set with no local source: capitalisation
-// and volume can only be fetched. Parsed from CoinGecko's real response shape.
-//
-// a response without a price is not a usable snapshot
+// A CoinGecko response is parsed, and one without a price is refused.
 func TestParseMarket(t *testing.T) {
     var body = []byte(`{"bitcoin":{"usd":66202,"usd_market_cap":1327983664334.4749,"usd_24h_vol":31914279096.507484}}`)
     var m, err = parseMarket(body)
@@ -169,8 +152,7 @@ func TestParseMarket(t *testing.T) {
     }
 }
 
-// A failed fetch must report not-ok rather than a zeroed snapshot, so /market
-// can say "unavailable" instead of quoting a $0 market cap.
+// A failed fetch reports no snapshot.
 func TestSnapshotDegrades(t *testing.T) {
     var saved = marketURL
     t.Cleanup(func() { marketURL = saved })
@@ -193,12 +175,7 @@ func TestSnapshotDegrades(t *testing.T) {
     }
 }
 
-// The snapshot is stored on the updater's tick and read back by /market, so the
-// round trip through the database is what matters — not the fetch.
-//
-// a later snapshot supersedes the earlier one
-//
-// records are keyed by unix second
+// A stored snapshot is read back, and a later one supersedes it.
 func TestMarketStorage(t *testing.T) {
     openTestDB(t)
     if _, ok := LastMarket(); ok {

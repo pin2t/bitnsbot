@@ -8,8 +8,7 @@ import "strings"
 import "testing"
 import "bitnsbot/core"
 
-// Every id becomes a button, in order, carried in full — a txid is exactly 64
-// characters, Telegram's callback_data limit, so it has to travel as it is.
+// Every id becomes a button, in order and in full.
 func TestButtonIDs(t *testing.T) {
     var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
     var addr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
@@ -22,8 +21,7 @@ func TestButtonIDs(t *testing.T) {
     }
 }
 
-// duplicates collapse, and the placeholders that stand in for unnamed
-// outputs are not ids at all
+// Duplicates and placeholders get no button.
 func TestButtonIDsFilters(t *testing.T) {
     var addr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
     var got = buttonIDs([]string{addr, addr, "", "(non-standard)", strings.Repeat("x", 65)})
@@ -35,7 +33,7 @@ func TestButtonIDsFilters(t *testing.T) {
     }
 }
 
-// A long input/output list must not bury the message under a keyboard.
+// The number of buttons is capped.
 func TestButtonIDsCaps(t *testing.T) {
     var ids []string
     for i := 0; i < 30; i++ {
@@ -46,8 +44,7 @@ func TestButtonIDsCaps(t *testing.T) {
     }
 }
 
-// A reply goes out with the ids as a keyboard — the selection made here, the
-// layout Telegram's — so the buttons a message carries are the ones it shows.
+// A reply carries its ids as a keyboard.
 func TestSendCarriesButtons(t *testing.T) {
     var markup []string
     var tg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,9 +63,7 @@ func TestSendCarriesButtons(t *testing.T) {
     }
 }
 
-// Tapping a button runs the lookup for that id in the chat it was tapped in.
-//
-// the lookup then replies "not configured", which is still a reply
+// Tapping a button looks its id up in the same chat.
 func TestCallbackLooksUp(t *testing.T) {
     var sent []string
     var tg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

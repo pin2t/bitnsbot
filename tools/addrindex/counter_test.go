@@ -13,9 +13,7 @@ func scriptN(n uint64) []byte {
     return s
 }
 
-// The count rises once per call and is readable back through the merge.
-//
-// and the same after folding the buffer into the run
+// A count rises once per call and survives a merge.
 func TestCounterCounts(t *testing.T) {
     var c = newCounter(0, 2)
     for i := 0; i < 5; i++ { c.add(payScript) }
@@ -34,10 +32,7 @@ func TestCounterCounts(t *testing.T) {
     if c.entries() != 2 { t.Errorf("after flush entries = %d, want 2", c.entries()) }
 }
 
-// Counts have to survive many merges, arriving out of order and interleaved,
-// which is where a packed sorted run goes wrong.
-//
-// the run must come back sorted, or the binary search above was luck
+// Counts survive many merges, and the run stays sorted.
 func TestCounterMergesKeepCounts(t *testing.T) {
     var old = bufferedAddrs
     bufferedAddrs = 8
@@ -67,8 +62,7 @@ func TestCounterMergesKeepCounts(t *testing.T) {
     }
 }
 
-// Three bytes hold 16777215. A count that reaches it stops rather than wrapping
-// to nothing, which would turn the busiest address on the chain into a quiet one.
+// A count that reaches the maximum stops there.
 func TestCounterSaturates(t *testing.T) {
     var c = newCounter(0, 1)
     c.add(payScript)
@@ -82,8 +76,7 @@ func TestCounterSaturates(t *testing.T) {
     }
 }
 
-// Only the scripts past the threshold are kept, and they are kept as scripts —
-// a prefix is a hash and cannot be turned back into an address.
+// Only the scripts past the threshold are kept.
 func TestCounterKeepsQualifyingScripts(t *testing.T) {
     var c = newCounter(0, 2)
     c.add(payScript)
@@ -107,8 +100,7 @@ func TestCounterKeepsQualifyingScripts(t *testing.T) {
     }
 }
 
-// Reserving room means the run never reallocates, which keeps the peak at the
-// size of the set rather than twice it.
+// A run with reserved capacity does not reallocate.
 func TestCounterReserves(t *testing.T) {
     var c = newCounter(1000, 1000000)
     var before = cap(c.run)

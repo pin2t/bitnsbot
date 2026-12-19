@@ -6,10 +6,7 @@ import "strings"
 import "testing"
 import "bitnsbot/app"
 
-// liveChart mirrors what main's minerChart builds: a bar per day, week or month,
-// the figures formatted, the heights already scaled, and ticks under the first,
-// middle and last bars only. The second bar is zero, so a test can see that an
-// empty bucket is still drawn.
+// liveChart is a miner chart as main builds it, with a zero second bar.
 func liveChart(name, data, period string) app.Chart {
     var n = 30
     if period == "quarter" { n = 13 }
@@ -26,11 +23,7 @@ func liveChart(name, data, period string) app.Chart {
     return c
 }
 
-// The page a pool name opens draws its chart under the fields, on blocks over the
-// last month, so there is something to read before a button is touched.
-//
-// the data buttons are on the left and the periods on the right, so the
-// first group is the one naming what is plotted
+// The miner page carries its chart, opened on blocks over a month.
 func TestMinerPageDrawsTheChart(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = html.UnescapeString(get(h, "/miner?name=AntPool", freshInitData("TESTTOKEN")).Body.String())
@@ -58,8 +51,7 @@ func TestMinerPageDrawsTheChart(t *testing.T) {
     }
 }
 
-// The chart the page ships with is the chart its buttons swap in, byte for byte —
-// the same guard the cards have, since both render one {{define}}.
+// The page's chart is the one the endpoint serves.
 func TestMinerChartIsWhatThePageShows(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var data = freshInitData("TESTTOKEN")
@@ -70,8 +62,7 @@ func TestMinerChartIsWhatThePageShows(t *testing.T) {
     }
 }
 
-// Each button changes one selection and keeps the other, and the lit ones are
-// what the bars under them are.
+// Each button changes one selection and keeps the other.
 func TestMinerChartSelections(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = html.UnescapeString(get(h, "/minerchart?name=AntPool&data=consumption&period=year",
@@ -98,8 +89,7 @@ func TestMinerChartSelections(t *testing.T) {
     }
 }
 
-// Both selections arrive in a URL a user can edit and go straight back out into
-// the buttons, so an unknown one is what the page opens on, never carried through.
+// An unknown selection gives the default.
 func TestMinerChartRefusesWhatItDoesNotKnow(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var data = freshInitData("TESTTOKEN")
@@ -118,7 +108,7 @@ func TestMinerChartRefusesWhatItDoesNotKnow(t *testing.T) {
     }
 }
 
-// Pool names have spaces in them, and every button carries the name.
+// Every button carries the pool's name, spaces included.
 func TestMinerChartKeepsANameWithSpaces(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = get(h, "/minerchart?name=Foundry+USA", freshInitData("TESTTOKEN")).Body.String()
@@ -127,8 +117,7 @@ func TestMinerChartKeepsANameWithSpaces(t *testing.T) {
     }
 }
 
-// The heights are percentages of the scale, a zero bar is drawn with no floor
-// under it, and only the bars with a tick carry one.
+// A bar's height is its percentage, and a zero bar is drawn.
 func TestMinerChartBars(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = get(h, "/minerchart?name=AntPool&period=quarter", freshInitData("TESTTOKEN")).Body.String()
@@ -147,8 +136,7 @@ func TestMinerChartBars(t *testing.T) {
     }
 }
 
-// A table with no block in the period says so, and keeps its buttons so another
-// period is still one tap away.
+// A chart with no blocks says so and keeps its buttons.
 func TestMinerChartWithNothingInThePeriod(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = get(h, "/minerchart?name=NoBlocksYet&period=year", freshInitData("TESTTOKEN")).Body.String()
@@ -163,8 +151,7 @@ func TestMinerChartWithNothingInThePeriod(t *testing.T) {
     }
 }
 
-// Only a miner page has a chart, and only one that found the pool: a block page
-// has none, and nor does "nothing found".
+// Only the page of a known miner has a chart.
 func TestOnlyAMinerPageHasAChart(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var data = freshInitData("TESTTOKEN")

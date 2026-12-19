@@ -7,9 +7,7 @@ import "testing"
 import "time"
 import "bitnsbot/app"
 
-// countingSource records how often each card's data was asked for, which is what
-// a cache hit is measured by: the fragment still renders, but Options are not
-// touched.
+// countingSource counts how often each method is called.
 type countingSource struct {
     mu    sync.Mutex
     calls map[string]int
@@ -97,8 +95,8 @@ func (s *countingSource) Addresses(lang string, rng app.AddrRange) app.Addrs {
     return addrWindow(s.al[rng.Kind], rng)
 }
 
-// below the fixture: a batch that exists but holds nothing recognisable
-// — enough for the eviction test to scroll deep
+// Blocks answers from the fixture, and below it with one-block batches that
+// never end.
 func (s *countingSource) Blocks(lang string, rng app.Range) app.Blocks {
     s.hit("blocks" + rangeKey(rng))
     var b = window(s.b, rng)
@@ -112,8 +110,7 @@ func (s *countingSource) Blocks(lang string, rng app.Range) app.Blocks {
 
 func (s *countingSource) options() app.Source { return s }
 
-// rangeKey names a window the way the tests count them: one key per distinct
-// request, so a cache hit shows up as a call that did not happen.
+// rangeKey names a window by its range.
 func rangeKey(rng app.Range) string {
     switch {
     case rng.Before > 0: return "before" + strconv.FormatInt(rng.Before, 10)
@@ -123,8 +120,7 @@ func rangeKey(rng app.Range) string {
     return "top"
 }
 
-// A second request for an unchanged card is served from memory: the fragment is
-// identical and Options were not consulted again.
+// A second request for a card is served from the cache.
 func TestCardsServedFromCache(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -145,8 +141,7 @@ func TestCardsServedFromCache(t *testing.T) {
     }
 }
 
-// notify is what makes a card update, so it must drop the rendered copy — and
-// only that card's.
+// notify drops only the card its event moves.
 func TestNotifyClearsOneCard(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -160,8 +155,7 @@ func TestNotifyClearsOneCard(t *testing.T) {
     }
 }
 
-// The shell page is cached like the cards it embeds, so repeat visits do not
-// re-render the whole template or re-read every Source method.
+// The shell page is served from the cache.
 func TestPageServedFromCache(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -180,10 +174,7 @@ func TestPageServedFromCache(t *testing.T) {
     }
 }
 
-// The page embeds every card, so whichever one moved, the page is stale — a
-// visitor arriving after a new block must not be served the pre-block shell.
-//
-// an event no card is keyed to must not throw the page away
+// Any card's event drops the shell page, and an unknown event does not.
 func TestAnyNotifyClearsPage(t *testing.T) {
     for _, event := range []string{"fees", "network", "market", "blocks"} {
         var src = newCounting()
@@ -205,8 +196,7 @@ func TestAnyNotifyClearsPage(t *testing.T) {
     }
 }
 
-// A new block invalidates the whole list, not just the batch that happened to be
-// showing: every batch below it shifts by one when a block arrives.
+// A new block drops every batch of the block list.
 func TestNotifyBlocksClearsEveryPage(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -223,8 +213,7 @@ func TestNotifyBlocksClearsEveryPage(t *testing.T) {
     }
 }
 
-// Batches are cached independently and returned under their own key, so a list
-// restored by Back serves its own HTML and not a neighbour's.
+// Each batch is cached under its own URL.
 func TestBlocksCachedPerPage(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -246,12 +235,7 @@ func TestBlocksCachedPerPage(t *testing.T) {
     }
 }
 
-// The list cache is bounded, so an edited before= parameter cannot make the
-// process hold an unbounded number of rendered batches.
-//
-// the list itself is the least recently used of the blocksCached+1 renders
-//
-// the most recent batch is still held
+// The block list's cache is bounded and drops the least recently used render.
 func TestBlocksCacheEvictsOldestPage(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -271,11 +255,7 @@ func TestBlocksCacheEvictsOldestPage(t *testing.T) {
     }
 }
 
-// Nothing sweeps the caches on a timer, so the deadline has to be enforced on
-// read. This is the backstop for data that changes without a notify — the block
-// collector fills the bucket in the background without announcing it.
-//
-// the page ages out on the same deadline
+// A cached render expires after cacheTTL.
 func TestCacheExpires(t *testing.T) {
     var old = cacheTTL
     cacheTTL = 20 * time.Millisecond
@@ -302,9 +282,7 @@ func TestCacheExpires(t *testing.T) {
     }
 }
 
-// The page and the fragments are cached independently, so a hit on one is never
-// served as the other — / must come back as a whole document and /fees as a bare
-// card.
+// The page and the fragments are cached apart.
 func TestPageAndFragmentCachesAreSeparate(t *testing.T) {
     var h = handler(t, "TESTTOKEN", newCounting().options())
     var frag = get(h, "/fees", freshInitData("TESTTOKEN")).Body.String()
@@ -317,8 +295,7 @@ func TestPageAndFragmentCachesAreSeparate(t *testing.T) {
     }
 }
 
-// Concurrent misses must not corrupt the cache or race the LRU, which is only
-// safe under cacheMu. Run under -race, this is what pins that.
+// Concurrent requests are safe.
 func TestCacheConcurrentRequests(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -340,8 +317,7 @@ func TestCacheConcurrentRequests(t *testing.T) {
     }
 }
 
-// A chart is cached per selection, and a new block stales every one of them: it
-// is read out of the blocks table, which is what the block moved.
+// A chart is cached per selection until a new block.
 func TestMinerChartCachedUntilABlock(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())

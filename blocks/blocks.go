@@ -1,8 +1,6 @@
 // Package blocks is the block info cache: one record per height in the blocks
-// table, built from Core in the background so a block lookup is a database read
-// rather than a getblock in the user's request. Update is the collector that
-// fills it, Load and Scan read it back, and Compute builds a record for a block
-// the collector has not reached yet.
+// table, filled from Core in the background by Update. Load and Scan read
+// records back, and Compute builds one for a block not cached yet.
 package blocks
 
 import "context"
@@ -23,7 +21,7 @@ var db *sql.DB
 var chunkSize int64 = 1000
 
 // chunkPause is how long the collector waits between chunks of a long
-// catch-up. A package var so tests do not sit through it.
+// catch-up.
 var chunkPause = 1 * time.Minute
 
 // Info is one cached block. Total is the whole coinbase output, reward plus
@@ -47,11 +45,8 @@ type Info struct {
     Difficulty float64  `json:"difficulty"`
 }
 
-// Init is called once by openDB before any goroutine reads or writes the
-// blocks table, and creates it, with the blocks_ts index the miner chart reads a
-// period through and the blocks_hash index Rollback finds a disconnected block
-// through, when they are missing. A miner stored as the literal "Unknown" by
-// an earlier version is made empty, the placeholder being applied at render.
+// Init stores the handle and creates the blocks table and its indexes when
+// they are missing. It also empties miners stored as "Unknown".
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -70,9 +65,8 @@ func Init(handle *sql.DB) error {
     return nil
 }
 
-// The blocks table keeps the fees as `total - reward`, which is what they are —
-// the record carries the whole coinbase output as Total, and reward + fees
-// recovers it exactly.
+// insert writes one record. The fees column is the block's total less its
+// reward.
 const insert = `insert into blocks (height, hash, ts, size, txs, miner, feesOK, minFee, avgFee,
     maxFee, txSizeMin, txSizeAvg, txSizeMax, reward, fees, difficulty)
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -88,13 +82,11 @@ func args(bi *Info) []any {
         bi.Difficulty}
 }
 
-// Columns is the order Scan reads them in, and the one every query that builds a
-// record has to select.
+// Columns is the columns Scan reads, in order.
 const Columns = `height, hash, ts, size, txs, miner, feesOK, minFee, avgFee, maxFee,
     txSizeMin, txSizeAvg, txSizeMax, reward, fees, difficulty`
 
-// Scan reads one row into a record, putting the coinbase output back together
-// from the reward and the fees the table keeps separately.
+// Scan reads one row selected by Columns into a record.
 func Scan(row interface{ Scan(...any) error }) (*Info, bool) {
     var bi Info
     var fees int64
@@ -114,10 +106,7 @@ func Load(height int64) (*Info, bool) {
     return Scan(db.QueryRow("select "+Columns+" from blocks where height = ?", height))
 }
 
-// ByTime is the highest block whose timestamp is at or before t. It is what
-// turns an address's last-activity time into the block the address index scan
-// can start from: every block the address appears in has a timestamp at most its
-// last activity, so nothing of its history sits above that height.
+// ByTime is the highest block whose timestamp is at or before t.
 func ByTime(t int64) (int64, bool) {
     if db == nil { return 0, false }
     var h int64
@@ -126,13 +115,8 @@ func ByTime(t int64) (int64, bool) {
     return h, true
 }
 
-// CirculatingSupply is the total mined at this height, in satoshi, summed one
-// halving epoch at a time (at most 33 iterations rather than one per block).
-//
-// It is the issuance schedule, not a UTXO-set total: coins burned or lost, and
-// the handful of blocks whose miners under-claimed their subsidy, are all still
-// counted. `gettxoutsetinfo` would be exact but walks the whole UTXO set, which
-// takes minutes — far too slow for a card that refreshes every ten.
+// CirculatingSupply is the total mined up to a height, in satoshi, by the
+// issuance schedule. Burned and lost coins are counted.
 func CirculatingSupply(height int64) int64 {
     var total int64
     for epoch := int64(0); epoch < 64; epoch++ {
@@ -145,22 +129,18 @@ func CirculatingSupply(height int64) int64 {
     return total
 }
 
-// Subsidy returns the block reward in satoshi for a height from the halving
-// schedule — 50 BTC, halving every 210000 blocks.
+// Subsidy is the block reward at a height, in satoshi.
 func Subsidy(height int64) int64 {
     var halvings = height / 210000
     if halvings >= 64 { return 0 }
     return int64(5000000000) >> uint(halvings)
 }
 
-// toSat converts Core's BTC to whole satoshi, as main's toSat does.
+// toSat converts Core's BTC to whole satoshi.
 func toSat(btc float64) int64 { return int64(math.Round(btc * 1e8)) }
 
-// feeStats summarises a block's fee distribution. Core reports each
-// transaction's fee directly in getblock verbosity 2, so unlike the btcd path
-// this needs no prevout fetching at all — the bounded 16-way fan-out that used
-// to be here existed only because btcd made callers compute fees themselves.
-// The coinbase has no fee and is skipped.
+// feeStats summarises the fees of a block's transactions, the coinbase left
+// out.
 func feeStats(txs []core.Transaction) (low, avg, high int64, count int) {
     var total int64
     for i, t := range txs {
@@ -175,11 +155,8 @@ func feeStats(txs []core.Transaction) (low, avg, high int64, count int) {
     return low, (total + int64(count)/2) / int64(count), high, count
 }
 
-// Compute builds the cached record from core: general fields from getblock
-// (verbosity 2), per-tx fee stats from the fees Core reports, the
-// transaction-size distribution, the block reward from the halving schedule, and
-// the miner attributed from the coinbase. Reward and total (reward + fees =
-// coinbase output) are always available.
+// Compute builds the record of the block with a hash from Core: its fees,
+// transaction sizes, reward and miner.
 func Compute(ctx context.Context, hash string) (*Info, error) {
     var blk, err = core.GetBlockVerbose(ctx, hash)
     if err != nil { return nil, err }
@@ -211,13 +188,8 @@ func Compute(ctx context.Context, hash string) (*Info, error) {
     }, nil
 }
 
-// Rollback removes the block with this hash and every block above it — what a
-// block disconnected by a reorg leaves stale. Everything above goes too, since
-// it was built on the disconnected block, and the highest height stored is
-// where Update resumes, so the replacement chain is cached by the next
-// catch-up. A hash the table does not hold removes nothing. A failure is
-// logged as an error; removing blocks is logged as a status line and announced
-// to the Mini App's Blocks tab, which reads this table.
+// Rollback removes the block with a hash and every block above it, after a
+// reorg. Update then caches the replacement chain.
 func Rollback(hash string) {
     if db == nil { return }
     var res, err = db.Exec("delete from blocks where height >= (select height from blocks where hash = ?)", hash)
@@ -231,25 +203,8 @@ func Rollback(hash string) {
     }
 }
 
-// Update catches the block cache up from the last processed block to tip,
-// storing each block's stats in the blocks table. It is the first step of the
-// one index catch-up goroutine (see startIndexUpdates), which hands it the tip
-// it already fetched — it never asks the node for it itself.
-//
-// The place is the highest block stored: Flush commits a chunk in one
-// transaction, so it advances with the batch that reached it. An empty table
-// is NULL, which starts from genesis.
-//
-// Announced only once the records are stored: the Mini App's Blocks tab
-// reads this table, so telling it earlier would have it re-fetch a list
-// the new blocks are not in yet.
-//
-// A pause between chunks, so catching up the whole chain does not hold
-// the node at full tilt for hours — but only when there is another chunk
-// to come. The condition used to be `from < tip`, which is true of the
-// chunk that *reaches* the tip as well, so every catch-up slept a minute
-// after its last flush: a minute between a block arriving and being
-// cached, now that this is the only path that caches one.
+// Update caches every block from the one after the highest stored up to tip,
+// in chunks, and announces them to the Mini Apps.
 func Update(tip int64) {
     if db == nil { return }
     var last sql.NullInt64
@@ -298,11 +253,8 @@ func Update(tip int64) {
     }
 }
 
-// Flush stores a chunk of block info in one transaction. On error nothing is
-// stored, so the highest height does not move and the next run retries the
-// whole chunk. It is the only thing that writes the blocks table: a lookup that
-// computes a block the collector has not reached shows it without storing it,
-// since the highest height stored is where the collector resumes.
+// Flush stores a chunk of records in one transaction. Only Update should call
+// it, since the highest height stored is where Update resumes.
 func Flush(bis []*Info) error {
     if db == nil { return nil }
     var tx, err = db.Begin()

@@ -9,8 +9,7 @@ import "database/sql"
 import _ "modernc.org/sqlite"
 import "bitnsbot/cursors"
 
-// foreign keys on, as the bot runs them: mineraddr and minertag cannot name a
-// pool the miners table does not have
+// openTestDB opens a fresh database with foreign keys on.
 func openTestDB(t *testing.T) *sql.DB {
     t.Helper()
     var handle, err = sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "miners.db")+"?_pragma=foreign_keys(on)")
@@ -31,7 +30,7 @@ func serve(t *testing.T, payload *string) {
     sourceURL = srv.URL
 }
 
-// an unknown coinbase address resolves to "" (the caller supplies "Unknown")
+// An address in the definitions resolves to its pool and an unknown one to "".
 func TestUpdateAndName(t *testing.T) {
     openTestDB(t)
     var payload = `[{"name":"PoolA","addresses":["addrA"]},{"name":"PoolB","addresses":["addrB1","addrB2"]}]`
@@ -54,8 +53,7 @@ func TestUpdateAndName(t *testing.T) {
     }
 }
 
-// a first fetch has addrA; a later fetch drops it and adds addrB — because we
-// never delete, addrA must still resolve while addrB is added.
+// An address a later fetch no longer lists still resolves.
 func TestUpdateOnlyAdds(t *testing.T) {
     openTestDB(t)
     var payload = `[{"name":"PoolA","addresses":["addrA"]}]`
@@ -71,14 +69,8 @@ func TestUpdateOnlyAdds(t *testing.T) {
     }
 }
 
-// an address hit wins outright, no tag needed
-//
-// the payout address is not always the first coinbase output
-//
-// a rotated (unlisted) payout address still attributes via the coinbase tag —
-// the real mainnet case for Foundry, which has no usable address in the list
-//
-// neither address nor tag → unattributed, and the caller decides what to show
+// A block is attributed by any coinbase address, else by its tag, else not at
+// all.
 func TestAttribute(t *testing.T) {
     openTestDB(t)
     var payload = `[{"name":"AntPool","addresses":["3AntAddr"],"tags":["/AntPool/","Mined by AntPool"]},

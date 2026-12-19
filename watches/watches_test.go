@@ -6,8 +6,7 @@ import "testing"
 import "time"
 import _ "modernc.org/sqlite"
 
-// open returns the handle as well, which the format tests need to look at the
-// table directly.
+// open gives the package a fresh database and returns its handle.
 func open(t *testing.T) *sql.DB {
     t.Helper()
     var handle, err = sql.Open("sqlite", filepath.Join(t.TempDir(), "watches.db"))
@@ -55,11 +54,7 @@ func TestList(t *testing.T) {
     }
 }
 
-// two chats watch the same address; a third watch is unrelated
-//
-// removing chat 1's watch on sharedAddr must not touch chat 2's identical watch
-//
-// removing a watch that doesn't belong to the chat removes nothing
+// Remove drops only the chat's own watch.
 func TestRemove(t *testing.T) {
     openTestDB(t)
     Add("tg", 1, "sharedAddr", "", nil)
@@ -86,10 +81,7 @@ func TestRemove(t *testing.T) {
     }
 }
 
-// The pair is the primary key — `(chat, addr)` — so a row says whose it is
-// without anything being decoded, and a chat id is an integer rather than text.
-//
-// a negative chat id — a Telegram group — round-trips too
+// A row is keyed by chat and address, and a negative chat id round-trips.
 func TestKeyFormat(t *testing.T) {
     var handle = open(t)
     if err := Add("tg", 260439275, "bc1q5rasj5fedy3f9vgh9x84jqlgtvj964k0xn5z6r", "Cold", nil); err != nil {
@@ -115,8 +107,7 @@ func TestKeyFormat(t *testing.T) {
     if !found { t.Errorf("a group chat's watch did not round-trip: %+v", list) }
 }
 
-// The pair is the key, so watching the same address twice is one watch, not two
-// — and it keeps the time it was first made rather than looking newly created.
+// Watching an address twice is one watch that keeps its creation time.
 func TestAddIsIdempotent(t *testing.T) {
     var handle = open(t)
     if err := Add("tg", 7, "addrA", "First", nil); err != nil { t.Fatal(err) }
@@ -135,9 +126,7 @@ func TestAddIsIdempotent(t *testing.T) {
     }
 }
 
-// Count is a chat's own rows, and the chat being an integer column is what keeps
-// chat 26 out of chat 260's count — where a text key prefix had to carry a comma
-// to do it.
+// Count counts only the chat's own watches.
 func TestCountIsScopedByPrefix(t *testing.T) {
     open(t)
     for _, w := range []struct {
@@ -153,8 +142,7 @@ func TestCountIsScopedByPrefix(t *testing.T) {
     }
 }
 
-// The platform is a third of the key: the same chat number on Telegram and on
-// MAX are two different chats, and neither sees, counts or removes the other's.
+// The same chat number on two platforms is two chats.
 func TestPlatformsAreSeparate(t *testing.T) {
     open(t)
     if err := Add("tg", 5, "addrA", "telegram", nil); err != nil { t.Fatal(err) }
@@ -174,8 +162,7 @@ func TestPlatformsAreSeparate(t *testing.T) {
     }
 }
 
-// A watch keeps the update it was made by: watching the same address again
-// renames it but leaves createMsg, like created, as the first update left it.
+// A watch keeps the update it was made by when it is renamed.
 func TestCreateMsgIsTheFirst(t *testing.T) {
     openTestDB(t)
     if err := Add("tg", 1, "addrA", "", []byte(`{"update_id":1}`)); err != nil { t.Fatal(err) }
@@ -188,8 +175,7 @@ func TestCreateMsgIsTheFirst(t *testing.T) {
     if _, ok, _ = CreateMsg("tg", 2, "addrA"); ok { t.Fatal("another chat's watch") }
 }
 
-// A table from before createMsg gains the column, its rows reading "", and a
-// second Init leaves it as it is.
+// Init adds the createMsg column, and can run again.
 func TestInitAddsCreateMsg(t *testing.T) {
     var handle, err = sql.Open("sqlite", filepath.Join(t.TempDir(), "watches.db"))
     if err != nil { t.Fatal(err) }

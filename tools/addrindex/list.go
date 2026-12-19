@@ -10,8 +10,8 @@ import "bitnsbot/addrindex"
 import "bitnsbot/core"
 import "bitnsbot/logging"
 
-// entry is one line of the listing: a transaction the index says touched the
-// address, resolved to its time, id and net effect.
+// entry is one line of the listing: a transaction's time, id and effect on the
+// address.
 type entry struct {
     at       int64
     txid     string
@@ -19,12 +19,10 @@ type entry struct {
     sent     int64
 }
 
-// net is what the address gained or lost, so a column of these sums to the
-// balance. A transaction that both spends from the address and pays change back
-// shows only the difference, which is what actually moved.
+// net is what the address gained or lost.
 func (e entry) net() int64 { return e.received - e.sent }
 
-// summary is what the totals line reports, accumulated over the entries.
+// summary is the totals over the entries.
 type summary struct {
     received int64
     sent     int64
@@ -52,13 +50,8 @@ func (s summary) String() string {
     return out
 }
 
-// list resolves every touch the index holds for an address and prints one line
-// each, then the totals. The index stores (height, tx index) rather than txids —
-// that is what makes it 10 bytes a touch — so each one costs a block lookup and
-// a transaction lookup against the node.
-//
-// the stamp is padded because a single-digit day is a character
-// shorter, which would step the whole listing in and out
+// list resolves every touch the index holds for an address through the node,
+// and prints a line for each and then the totals.
 func list(opt *options, address string) {
     if err := core.Init(opt.url, opt.user, opt.pass, opt.cookie); err != nil { logging.Fatal("RPC client: %v", err) }
     var ctx = context.Background()
@@ -111,12 +104,11 @@ func list(opt *options, address string) {
     fmt.Println(totals)
 }
 
-// amount is a signed satoshi figure. The sign is what makes the column readable
-// as a ledger: a spend is a negative line, and they sum to the balance.
+// amount renders a signed satoshi figure.
 func amount(sat int64) string { return group(sat) + " sats" }
 
-// stamp and day render times the way the listing shows them: lowercase, day
-// first. A transaction line carries the clock time, the activity range does not.
+// stamp and day render times in lowercase, day first, stamp with the clock
+// time.
 func stamp(unix int64) string {
     if unix <= 0 { return "unconfirmed" }
     return strings.ToLower(time.Unix(unix, 0).UTC().Format("2 Jan 2006 15:04"))
@@ -126,14 +118,13 @@ func day(unix int64) string {
     return strings.ToLower(time.Unix(unix, 0).UTC().Format("2 Jan 2006"))
 }
 
-// shortID abbreviates a txid to the two ends that identify it at a glance.
+// shortID abbreviates a txid to its two ends.
 func shortID(s string) string {
     if len(s) <= 18 { return s }
     return s[:8] + ".." + s[len(s)-8:]
 }
 
-// txidsAt returns one block's transaction ids in order, which is what a touch's
-// TxIndex points into.
+// txidsAt returns one block's transaction ids in order.
 func txidsAt(ctx context.Context, height uint32) ([]string, error) {
     var hash, err = core.GetBlockHash(ctx, int64(height))
     if err != nil { return nil, err }
@@ -142,11 +133,8 @@ func txidsAt(ctx context.Context, height uint32) ([]string, error) {
     return blk.Tx, nil
 }
 
-// moved reports what one transaction did to this address: what it paid in and
-// what it spent out. The transaction is read at verbosity 2, where Core supplies
-// each input's prevout inline, so the spending side needs no extra calls. Amounts
-// are whole satoshi; Core reports BTC as a JSON number, and this is the one place
-// it is converted.
+// moved is what one transaction paid to the address and spent from it, in
+// satoshi.
 func moved(t *core.Transaction, addr string) (received, sent int64) {
     for _, v := range t.Vout {
         if v.ScriptPubKey.Address == addr { received += toSat(v.Value) }

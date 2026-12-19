@@ -4,9 +4,8 @@ import "math"
 import "testing"
 import "time"
 
-// A coinbase starts a block's republished transactions: they come off the list
-// rather than going on it, and an open page is told which rows to drop. Once the
-// burst is over an arrival is listed again.
+// The transactions after a coinbase come off the list, and later ones are
+// listed again.
 func TestListDropsMinedTransactions(t *testing.T) {
     Reset()
     t.Cleanup(Reset)
@@ -34,8 +33,8 @@ func TestListDropsMinedTransactions(t *testing.T) {
     }
 }
 
-// Every frame moves the counts and the total: up for an arrival, down for a
-// transaction a block mined, not at all for its coinbase.
+// An arrival raises the counts, a mined transaction lowers them, and a
+// coinbase does neither.
 func TestRecordMovesTheCounts(t *testing.T) {
     Reset()
     t.Cleanup(Reset)
@@ -57,11 +56,8 @@ func TestRecordMovesTheCounts(t *testing.T) {
     }
 }
 
-// The flow rate is counted from the arrivals: those of the last window per
-// second, against the window before. It is not shown until a whole window has
-// been watched, nor its change until two have; arrivals older than two windows
-// count for nothing, and a rate falls to zero once they stop. An arrival
-// forgets the ones past two windows.
+// The flow rate needs one whole window, and its change two. It falls to zero
+// when arrivals stop.
 func TestFlowRate(t *testing.T) {
     Reset()
     t.Cleanup(Reset)

@@ -17,9 +17,7 @@ import "bitnsbot/miners"
 import "bitnsbot/rates"
 import "bitnsbot/watches"
 
-// openTestDB is what the tests open the database with: openDB, then every
-// package's Init, the same set and order main() runs after it — so a test sees
-// the tables the bot does. A package added to one has to be added to the other.
+// openTestDB opens the database and runs every package's Init, as main does.
 func openTestDB(path string) error {
     if err := openDB(path); err != nil { return err }
     if err := cursors.Init(db); err != nil { return err }
@@ -33,30 +31,8 @@ func openTestDB(path string) error {
     return addrindex.Init(db)
 }
 
-// Every package that owns tables is Init'd by openTestDB, as main() does after
-// openDB, and every table it stores into is created there. This is pinned
-// because forgetting one fails *silently*:
-// those packages guard on a nil handle, so the bot runs, logs progress, and
-// stores nothing. The address index shipped in exactly that state.
-//
-// the block-info cache
-//
-// rates
-//
-// watches
-//
-// miners
-//
-// per-address statistics
-//
-// every scan's place
-//
-// the address index's touches
-//
-// and the three indexes the address rankings are read through
-//
-// and the one the miner chart reads a period of blocks through, which the
-// planner has to actually use — without it the query is a scan of the chain
+// openTestDB creates every table and index, and the miner chart's query uses
+// its index.
 func TestOpenDBTables(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "bitnsbot.sqlite")
     if err := openTestDB(path); err != nil {
@@ -117,8 +93,7 @@ func TestOpenDBTables(t *testing.T) {
     }
 }
 
-// Every start runs the schema, so it has to be safe to repeat against a database
-// a migration — or an earlier start — already built.
+// Opening an existing database again works.
 func TestOpenDBIsRepeatable(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "bitnsbot.sqlite")
     for i := 0; i < 3; i++ {
@@ -127,10 +102,7 @@ func TestOpenDBIsRepeatable(t *testing.T) {
     }
 }
 
-// Every statement run on the bot's database is logged at DB level — straight
-// through the handle, in a transaction, and each time a prepared statement runs
-// — on one line and cut at 150 characters like any DB message. Below that
-// verbosity nothing is.
+// Every SQL statement is logged at DB level, and not below it.
 func TestOpenDBLogsQueries(t *testing.T) {
     var buf bytes.Buffer
     log.SetOutput(&buf)

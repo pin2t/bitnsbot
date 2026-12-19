@@ -30,7 +30,7 @@ func openTestDB(t *testing.T) {
     })
 }
 
-// an address with no touches returns nothing, not an error
+// Merged touches are read back, and an unknown address has none.
 func TestMergeAndLookup(t *testing.T) {
     openTestDB(t)
     var script = []byte("0014deadbeef")
@@ -53,12 +53,7 @@ func TestMergeAndLookup(t *testing.T) {
     }
 }
 
-// The cap is now a *read* limit, not a write limit: everything is stored, and
-// only the lookup stops early. This is the visible payoff of the sharded,
-// append-only layout — the previous key-per-address scheme had to cap what it
-// wrote, because appending rewrote the address's whole value every time.
-//
-// raising the limit must reveal the rest: nothing was ever dropped on disk
+// The limit applies to the lookup only, and everything is stored.
 func TestLookupCaps(t *testing.T) {
     openTestDB(t)
     var script = []byte("hotaddress")
@@ -84,11 +79,8 @@ func TestLookupCaps(t *testing.T) {
     }
 }
 
-// LookupFrom is the newest-first counterpart of Lookup, and the paging the
-// address page's transaction views rely on: it returns the most recent touches
-// newest first without reversing the whole list, and capped tells whether
-// older ones remain. The height bound is where the scan starts from — the
-// caller's way to skip the ranges above an address's last activity.
+// LookupFrom returns the newest touches first, up to a height, and says
+// whether older ones remain.
 func TestLookupFrom(t *testing.T) {
     openTestDB(t)
     var script = []byte("0014lastpages")
@@ -124,10 +116,7 @@ func TestLookupFrom(t *testing.T) {
     }
 }
 
-// A height bound must reach back into the ranges below the one holding it.
-// The address page always passes one — the block of the address's last
-// activity — and a scan that read the bound's range and the ones above it
-// returned only the touches sharing that last 1000-block range.
+// LookupFrom reads the ranges below the one its height is in.
 func TestLookupFromReadsOlderRanges(t *testing.T) {
     openTestDB(t)
     var script = []byte("0014manyranges")
@@ -177,8 +166,7 @@ func TestSharedShardIsolation(t *testing.T) {
     }
 }
 
-// Touches must come back in chronological order across range boundaries, since
-// each range is a separate key and the reply lists history oldest-first.
+// Touches come back in height order across ranges.
 func TestLookupSpansRanges(t *testing.T) {
     openTestDB(t)
     var script = []byte("spansranges")
@@ -212,12 +200,7 @@ func TestHeight(t *testing.T) {
     }
 }
 
-// Two addresses whose scripts happen to share an 8-byte SHA-256 prefix must not
-// corrupt each other's history — Prefix truncates, so this is the one place a
-// collision could silently merge two addresses' touches into one bucket entry.
-// This doesn't (and can't, at 8 bytes) test a *real* collision; it documents the
-// contract Lookup's caller relies on: two different scripts get different keys
-// unless a genuine prefix collision occurs, which callers must post-filter for.
+// Different scripts have different prefixes.
 func TestDistinctScriptsDistinctKeys(t *testing.T) {
     openTestDB(t)
     var a, b = []byte("scriptA"), []byte("scriptB")
@@ -236,9 +219,8 @@ func TestDistinctScriptsDistinctKeys(t *testing.T) {
     }
 }
 
-// chain is a node holding blocks, which core.BlockAt reads over RPC the way it reads a
-// real one. Every getblock is recorded in fetched, and a height in err answers
-// with the node's error instead.
+// chain is a node holding blocks. It records every height read in fetched and
+// refuses those in err.
 type chain struct {
     tip     int
     blocks  map[int]core.Block
@@ -252,9 +234,8 @@ func serve(t *testing.T, c *chain) *chain {
     return c
 }
 
-// respond names each block by its height, and answers getblock with the block
-// as verbosity 3 reports it: an input per spent prevout, and none carrying one
-// for a transaction that spends nothing, which is how a coinbase reads.
+// respond names each block by its height and answers getblock as verbosity 3
+// does.
 func (c *chain) respond(method string, params []any) (any, error) {
     switch method {
     case "getblockcount":
@@ -284,9 +265,8 @@ func (c *chain) respond(method string, params []any) (any, error) {
     return nil, fmt.Errorf("unexpected call %s %v", method, params)
 }
 
-// A tiny synthetic chain: height 0 pays scriptA, height 1 spends it (pays
-// scriptB), height 2 is unrelated. Each block is one transaction, built from the
-// scripts as hex.
+// syntheticBlock is a block of one transaction with the given output and spent
+// scripts, in hex.
 func syntheticBlock(t *testing.T, outScripts []string, spentScripts []string) core.Block {
     var tx core.Tx
     for _, side := range []struct {
@@ -302,7 +282,7 @@ func syntheticBlock(t *testing.T, outScripts []string, spentScripts []string) co
     return core.Block{Hash: "synthetic", Txs: []core.Tx{tx}}
 }
 
-// a second pass with nothing new fetches nothing
+// A pass indexes every block, and the next one reads nothing.
 func TestCatchUp(t *testing.T) {
     openTestDB(t)
     var saved = chunkSize
@@ -336,14 +316,8 @@ func TestCatchUp(t *testing.T) {
     }
 }
 
-// A chunk boundary must flush before the next chunk starts, and a failed fetch
-// must abandon the chunk without advancing the cursor — same reasoning as the
-// miners collector: stepping the cursor over an unfetched block would drop it
-// from the index permanently.
-//
-// heights 0-1 (one full chunk) must have been flushed before the failure at 3
-//
-// fixing the block and retrying picks up from where it stopped
+// A failed block keeps the chunks before it, and the next pass carries on from
+// there.
 func TestCatchUpChunksAndRetries(t *testing.T) {
     openTestDB(t)
     var savedChunk = chunkSize
@@ -380,10 +354,7 @@ func TestCatchUpChunksAndRetries(t *testing.T) {
     }
 }
 
-// The key is the on-disk format, not a detail a lookup could hide: the 2-byte
-// shard above the 4-byte range, read as one integer — the six bytes the bbolt key
-// held, big-endian. A packing that merge and Lookup changed together would pass
-// every other test here and leave every index already built unreadable.
+// A key is the 2-byte shard above the 4-byte range, read as one integer.
 func TestKeyLayout(t *testing.T) {
     var prefix = []byte{0xab, 0xcd, 1, 2, 3, 4, 5, 6}
     if got := key(prefix, 300); got != 0xabcd0000012c {
@@ -394,18 +365,14 @@ func TestKeyLayout(t *testing.T) {
     }
 }
 
-// Writing to an index nobody opened is an error, never a silent success — that
-// is how a missing Init once went unnoticed through a whole chain backfill.
+// Merging without an open index is an error.
 func TestMergeWithoutInit(t *testing.T) {
     if err := merge(map[string][]Touch{"p": {{Height: 1}}}, 1); err == nil {
         t.Error("merge with no database reported success")
     }
 }
 
-// A pass merges every block below the tip less `recent` into addrindex and
-// leaves the newest `recent` staged in recaddrindex, a row per (shard, block)
-// plus the marker; a lookup reads both, in order, either way round. A later
-// pass folds what the new tip has pushed below the line, with no block read
+// The newest blocks stay staged, lookups include them, and no block is read
 // twice.
 func TestRecentBlocksStayStaged(t *testing.T) {
     openTestDB(t)
@@ -455,9 +422,8 @@ func TestRecentBlocksStayStaged(t *testing.T) {
     }
 }
 
-// Rolling a staged block back deletes it and every block above it, so the next
-// pass reads them from the replacing chain; a block already merged into
-// addrindex is left alone.
+// Rollback removes the staged blocks, and the next pass reads those heights
+// again.
 func TestRollbackRereadsDisconnectedBlocks(t *testing.T) {
     openTestDB(t)
     recent = 3
@@ -490,8 +456,7 @@ func TestRollbackRereadsDisconnectedBlocks(t *testing.T) {
     }
 }
 
-// A block the cursor has passed is never staged: its touches are in addrindex
-// already, and a staged copy would be read twice by every lookup.
+// A block at or below the cursor is not staged.
 func TestRecordSkipsMergedBlocks(t *testing.T) {
     openTestDB(t)
     var script = "0014abababababababababababababababababababab"

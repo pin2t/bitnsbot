@@ -19,8 +19,7 @@ func capture(t *testing.T, fn func()) string {
     return buf.String()
 }
 
-// A chunk short of the tip is what the line is for: it names the blocks built,
-// how much is left and a forecast of the rest.
+// A chunk short of the tip logs the blocks built, the share left and the ETA.
 func TestChunkReportsProgressAndETA(t *testing.T) {
     var out = capture(t, func() {
         var p = New("addrindex", 1, 1000)
@@ -32,15 +31,13 @@ func TestChunkReportsProgressAndETA(t *testing.T) {
     }
 }
 
-// A chunk that reaches the tip says nothing: the catch-up is over, and a rate
-// and an ETA for finished work is a line an operator has to read to ignore.
+// A chunk that reaches the tip logs nothing.
 func TestChunkAtTheTipIsSilent(t *testing.T) {
     var out = capture(t, func() { New("blocks", 1, 100).Update(1, 100) })
     if out != "" { t.Errorf("logged %q at the tip", out) }
 }
 
-// The two largest units and no more, and a rate that keeps a decimal only while
-// one changes the forecast.
+// A wait has two units at most, and a rate a decimal only when it is small.
 func TestWaitAndTrim(t *testing.T) {
     for _, c := range []struct{ d time.Duration; want string }{
         {90 * time.Minute, "1 h 30 m"},
@@ -54,16 +51,13 @@ func TestWaitAndTrim(t *testing.T) {
     if got := trim(1234.5); got != "1234" { t.Errorf("trim(1234.5) = %s", got) }
 }
 
-// A chunk one block short of the tip is not the whole catch-up, however it
-// rounds: a share reading 100% with work left is a line that says the scan is
-// over when it is not.
+// The share never reads 100% while blocks remain.
 func TestShareStaysUnderWholeWhileBlocksRemain(t *testing.T) {
     var out = capture(t, func() { New("addrstat", 0, 20000).Update(19000, 19999) })
     if !strings.Contains(out, "99.9%") { t.Errorf("want a share under the whole, got %q", out) }
 }
 
-// The rate is the last chunk's: a pass that crawled through its first chunk and
-// flies through its second forecasts from the second.
+// The rate is the last chunk's.
 func TestRateIsTheLastChunks(t *testing.T) {
     var out = capture(t, func() {
         var p = New("addrstat", 1, 100000)

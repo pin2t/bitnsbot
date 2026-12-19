@@ -9,12 +9,8 @@ import "testing"
 import "time"
 import "bitnsbot/addrindex"
 
-// The fixture chain pays the miner a coinbase in each of its four blocks, funds
-// payScript with 20000 in block 1, and in block 2 spends all of that back —
-// 10000 to the miner, 10000 as change, and 500 into an OP_RETURN that no address
-// can be derived from. So at the tip payScript holds 10000, otherScript holds
-// four coinbases less the one it spent plus the 10000 it was paid, and the
-// OP_RETURN's coins belong to no address at all.
+// What the fixture's addresses hold at the tip: payScript its 10000 of change,
+// and otherScript its coinbases less the one it spent plus 10000.
 const wantPay = 10000
 const wantOther = 4*coinbaseSat - coinbaseSat + 10000
 
@@ -23,14 +19,13 @@ func richOptions(t *testing.T, url string) *options {
         shards: 4, batch: 2, fetch: 2, tmp: filepath.Join(t.TempDir(), "shards")}
 }
 
-// richRows reads the table the command exists to write.
+// richRows reads the rich table.
 func richRows(t *testing.T, path string) map[string]int64 {
     t.Helper()
     return query(t, path, "select addr, balance from rich")
 }
 
-// balanceRows reads the state rich is built from, keyed by the script as hex so
-// a script with no address still has a name here.
+// balanceRows reads the stored balances, keyed by the script as hex.
 func balanceRows(t *testing.T, path string) map[string]int64 {
     t.Helper()
     var db, err = sql.Open("sqlite", "file:"+path+"?mode=ro")
@@ -78,14 +73,8 @@ func storedHeight(t *testing.T, path, key string) int {
     return h
 }
 
-// The whole command end to end: read the fake node's blocks and spent outputs
-// over RPC, and end up with what each address holds.
-//
-// the OP_RETURN's coins have no address, so they are kept in the state a
-// later run carries forward and left out of rich
-//
-// the movements are worth nothing once they are summed, so the run takes
-// its working directory away with it
+// A build over the fake node writes what each address holds. A script with no
+// address stays in the state only, and the working directory is removed.
 func TestRichBuild(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)
@@ -123,7 +112,7 @@ func TestRichBuild(t *testing.T) {
     }
 }
 
-// A second run has nothing to add and must say so rather than scanning again.
+// A second run at the tip scans nothing.
 func TestRichBuildAtTip(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)
@@ -138,9 +127,8 @@ func TestRichBuildAtTip(t *testing.T) {
     }
 }
 
-// Stopping short of the tip and running again must land on the same balances as
-// one run over the whole chain — that is what makes the stored state a place to
-// carry on from rather than a snapshot to start over from.
+// Stopping short of the tip and running again gives the same balances as one
+// run.
 func TestRichBuildCarriesBalancesForward(t *testing.T) {
     var srv = fakeCore(t, 3)
     var whole = richOptions(t, srv.URL)
@@ -179,10 +167,7 @@ func TestRichBuildCarriesBalancesForward(t *testing.T) {
     }
 }
 
-// -min is what makes it a rich list rather than every address on the chain.
-//
-// the state keeps every balance whatever -min says, or the next run would
-// carry a wrong total forward
+// -min limits rich and not the stored balances.
 func TestRichBuildMinimum(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)
@@ -202,7 +187,7 @@ func TestRichBuildMinimum(t *testing.T) {
     }
 }
 
-// It has nowhere to put the answer without being told where.
+// A missing -db is an error.
 func TestRichBuildNeedsADatabase(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)
@@ -212,8 +197,7 @@ func TestRichBuildNeedsADatabase(t *testing.T) {
     }
 }
 
-// The three outputs Core's UTXO set never held are mainnet's, so another chain's
-// blocks at those heights must be left alone.
+// voided does nothing on other chains.
 func TestVoidedIsMainnetOnly(t *testing.T) {
     var blocks = chainBlocks()
     for _, height := range []int{0, 91722, 91812} {
@@ -229,14 +213,8 @@ func TestVoidedIsMainnetOnly(t *testing.T) {
     }
 }
 
-// A shard has to hand back exactly what was put in it, since a balance is the
-// sum of every record and one lost byte is somebody's coins.
-//
-// a long script as well, since the length is a varint and 128 is where it
-// stops fitting in one byte
-//
-// each script's records all land in one shard, which is what lets a shard be
-// summed on its own
+// A shard returns exactly the records put in it, and one script's records are
+// all in one shard.
 func TestShardsRoundTrip(t *testing.T) {
     var dir = filepath.Join(t.TempDir(), "shards")
     var sh, err = newShards(dir, 8, 4)
@@ -282,12 +260,8 @@ func TestShardsRoundTrip(t *testing.T) {
     }
 }
 
-// richbuild's progress counts transactions against the node's own count, so it
-// can say how far through the chain a run is and how long the rest will take.
-//
-// 1000 transactions of 4000 in 10s: 100 tx/sec, 3000 left is 30 seconds
-//
-// a node that would not count its transactions leaves the estimate off
+// The progress line has a rate, and an ETA when the node's transaction count
+// is known.
 func TestReadingReportsRateAndETA(t *testing.T) {
     var started = time.Now().Add(-10 * time.Second)
     var got = reading(started, 1000, 4000)
@@ -301,12 +275,7 @@ func TestReadingReportsRateAndETA(t *testing.T) {
     }
 }
 
-// Balances is the shared view of a block's movements, and the amounts and signs
-// it reports are what every figure downstream is made of: block 1 pays a
-// coinbase, pays the watched address, and spends block 0's coinbase.
-//
-// the miner was paid a subsidy and spent one of the same size, so nothing of
-// it stayed; the address it paid kept what it was sent
+// Balances reports both what a block pays and what it spends.
 func TestBalancesReportsBothSides(t *testing.T) {
     var moves = addrindex.Balances(chainBlocks()[1])
     var sums = map[string]int64{}
@@ -322,10 +291,7 @@ func TestBalancesReportsBothSides(t *testing.T) {
     }
 }
 
-// The genesis coinbase is not in Core's UTXO set, so a mainnet run must not put
-// it in anybody's balance — the one fixup that changes a real answer.
-//
-// one coinbase less than the same chain sums to off mainnet
+// A mainnet run leaves the genesis coinbase out.
 func TestRichBuildVoidsTheGenesisCoinbase(t *testing.T) {
     var srv = fakeCore(t, 3)
     var old = fakeChain
@@ -340,9 +306,7 @@ func TestRichBuildVoidsTheGenesisCoinbase(t *testing.T) {
     }
 }
 
-// A tip can be reorged away minutes after a run ends. Carrying the stored
-// balances forward onto a chain they were not summed on would keep counting
-// coins from a block the node no longer has, so the run refuses instead.
+// A run refuses to carry on when the stored block is no longer on the chain.
 func TestRichBuildRefusesAfterAReorg(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)
@@ -365,9 +329,7 @@ func TestRichBuildRefusesAfterAReorg(t *testing.T) {
     }
 }
 
-// rich is built from the stored balances rather than accumulated, so changing
-// the threshold has to rebuild it — reporting that there is nothing to do would
-// leave the old rows sitting there under a -min they do not match.
+// A different -min rebuilds rich.
 func TestRichBuildRebuildsWhenMinChanges(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = richOptions(t, srv.URL)

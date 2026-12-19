@@ -24,8 +24,7 @@ func TestCoreGetBlockCount(t *testing.T) {
     }
 }
 
-// A method error comes back in the body with HTTP 500, not as a transport
-// failure, so the client has to read the body either way.
+// A method error comes back in the body with HTTP 500.
 func TestCoreMethodError(t *testing.T) {
     coretest.Start(t, func(method string, params []any) (any, error) {
         return nil, errors.New("Block not found")
@@ -39,8 +38,7 @@ func TestCoreMethodError(t *testing.T) {
     }
 }
 
-// With no node configured every call fails rather than panicking, so a caller
-// that forgot to check Enabled gets an error it can log.
+// With no node configured every call fails rather than panicking.
 func TestCoreUnconfigured(t *testing.T) {
     core.Reset()
     if core.Enabled() { t.Fatal("Enabled after Reset") }
@@ -52,8 +50,8 @@ func TestCoreUnconfigured(t *testing.T) {
     }
 }
 
-// pinging answers every ping through fail and anything else with a block
-// count, counting the pings so a test can wait for them.
+// pinging answers pings through fail and anything else with a block count, and
+// counts the pings.
 func pinging(t *testing.T, fail func(n int) bool) *atomic.Int64 {
     var pings atomic.Int64
     core.SetPing(10 * time.Millisecond)
@@ -66,7 +64,7 @@ func pinging(t *testing.T, fail func(n int) bool) *atomic.Int64 {
     return &pings
 }
 
-// waitFor polls cond for up to a second, the watchdog running at 10ms.
+// waitFor polls cond for up to a second.
 func waitFor(t *testing.T, what string, cond func() bool) {
     t.Helper()
     var deadline = time.Now().Add(time.Second)
@@ -76,8 +74,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
     }
 }
 
-// Two failed pings in a row make the watchdog dial the node again, and the new
-// connection replaces the old one once it answers a ping of its own.
+// Two failed pings in a row make the watchdog reconnect.
 func TestCoreReconnectsAfterTwoFailedPings(t *testing.T) {
     var pings = pinging(t, func(n int) bool { return n <= 2 })
     var before = core.Current()
@@ -90,8 +87,7 @@ func TestCoreReconnectsAfterTwoFailedPings(t *testing.T) {
     }
 }
 
-// One failed ping is not enough to reconnect: a ping that answers in between
-// starts the count again.
+// One failed ping between good ones does not reconnect.
 func TestCoreOneFailedPingKeepsTheConnection(t *testing.T) {
     var pings = pinging(t, func(n int) bool { return n%2 == 1 })
     var before = core.Current()
@@ -101,7 +97,7 @@ func TestCoreOneFailedPingKeepsTheConnection(t *testing.T) {
     }
 }
 
-// A new connection whose own ping fails is thrown away, and the old one stays.
+// A new connection whose own ping fails is thrown away and the old one stays.
 func TestCoreKeepsTheConnectionWhileTheNodeIsDown(t *testing.T) {
     var pings = pinging(t, func(n int) bool { return true })
     var before = core.Current()
@@ -111,7 +107,7 @@ func TestCoreKeepsTheConnectionWhileTheNodeIsDown(t *testing.T) {
     }
 }
 
-// Reset stops the watchdog: no ping reaches the node once it has returned.
+// No ping reaches the node once Reset has returned.
 func TestCoreResetStopsTheWatchdog(t *testing.T) {
     var pings = pinging(t, func(n int) bool { return false })
     waitFor(t, "a ping", func() bool { return pings.Load() >= 1 })

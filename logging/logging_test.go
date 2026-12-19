@@ -9,10 +9,7 @@ import "strings"
 import "syscall"
 import "testing"
 
-// A stream is the journal only when JOURNAL_STREAM names the very file it is:
-// the right device and inode are, and a variable that is unset, malformed, or
-// names some other file — what a child process whose output was redirected
-// inherits — is not.
+// A stream is the journal only when JOURNAL_STREAM names that very file.
 func TestToJournal(t *testing.T) {
     var f, err = os.Create(filepath.Join(t.TempDir(), "stream"))
     if err != nil { t.Fatal(err) }
@@ -36,9 +33,8 @@ func TestToJournal(t *testing.T) {
     }
 }
 
-// Writing to the journal, each line carries its syslog priority ahead of its
-// tag; NET and DB are still cut at maxChars, the prefix not counting. Anywhere
-// else no line carries one.
+// Lines carry a syslog priority only when the log is the journal, and it does
+// not count towards maxChars.
 func TestJournalPriorities(t *testing.T) {
     var buf bytes.Buffer
     log.SetOutput(&buf)

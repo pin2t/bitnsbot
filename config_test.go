@@ -6,15 +6,14 @@ import "strings"
 import "testing"
 import "time"
 
-// writeConfig puts text in a file of its own and returns its path.
+// writeConfig puts text in a file and returns its path.
 func writeConfig(t *testing.T, text string) string {
     var path = filepath.Join(t.TempDir(), "bitnsbot.toml")
     if err := os.WriteFile(path, []byte(text), 0o600); err != nil { t.Fatal(err) }
     return path
 }
 
-// TestConfigSections reads every section, and checks that a key the file
-// leaves out keeps its default.
+// Every section is read, and a missing key keeps its default.
 func TestConfigSections(t *testing.T) {
     var path = writeConfig(t, `
 [core]
@@ -71,7 +70,7 @@ script = "rclone copy \"$1\" remote:"
     }
 }
 
-// TestConfigDefaults checks that no file at all is the defaults.
+// No file gives the defaults.
 func TestConfigDefaults(t *testing.T) {
     var c, err = loadConfig("")
     if err != nil { t.Fatal(err) }
@@ -80,8 +79,7 @@ func TestConfigDefaults(t *testing.T) {
     }
 }
 
-// TestConfigRejectsUnknownKeys checks that a misspelled key, and one from a
-// section that does not exist, fail rather than being skipped.
+// An unknown key or section is an error.
 func TestConfigRejectsUnknownKeys(t *testing.T) {
     var path = writeConfig(t, "[core]\nurll = \"x\"\n\n[apps]\nlisten = \"y\"\n")
     var _, err = loadConfig(path)
@@ -91,23 +89,19 @@ func TestConfigRejectsUnknownKeys(t *testing.T) {
     }
 }
 
-// TestConfigRejectsOldFormat checks that a name=value file from before TOML
-// fails to load instead of starting with nothing set.
+// A name=value file is an error.
 func TestConfigRejectsOldFormat(t *testing.T) {
     var path = writeConfig(t, "botToken=abc\ncoreURL=http://127.0.0.1:8332\n")
     if _, err := loadConfig(path); err == nil { t.Fatal("old format accepted") }
 }
 
-// TestConfigRejectsBadDuration checks that an interval that is not a
-// duration is an error.
+// An interval that is not a duration is an error.
 func TestConfigRejectsBadDuration(t *testing.T) {
     var path = writeConfig(t, "[db.backup]\ninterval = \"daily\"\n")
     if _, err := loadConfig(path); err == nil { t.Fatal("bad interval accepted") }
 }
 
-// TestConfigServerKeys reads listen, host, cert and key in all four server
-// sections — the bot serving TLS itself, the webhook and the Mini App of each
-// messenger sharing one address under hosts of their own.
+// listen, host, cert and key are read in all four server sections.
 func TestConfigServerKeys(t *testing.T) {
     var path = writeConfig(t, `
 [telegram]
@@ -147,10 +141,7 @@ key = "/etc/tls/maxapp.key"
     if opt.Name != "telegram.app" || opt.Listen != want.Listen || opt.Host != "testapp.bitnsbot.com" || opt.Cert != "/etc/tls/app.pem" || opt.Key != "/etc/tls/app.key" { t.Errorf("options = %+v", opt) }
 }
 
-// TestConfigRefusesBadServers checks that the servers are checked as the file
-// is read: https:// without a certificate, a certificate on a plain address,
-// two servers sharing an address without a host each, and two answering one
-// host, each fail naming the section.
+// Invalid server settings fail, naming the section.
 func TestConfigRefusesBadServers(t *testing.T) {
     var cases = map[string]string{
         "telegram.app": "[telegram]\ntoken = \"t\"\n[telegram.app]\nlisten = \"https://127.0.0.1:443\"\ncert = \"/c\"\n",
@@ -164,9 +155,8 @@ func TestConfigRefusesBadServers(t *testing.T) {
     }
 }
 
-// TestConfigSharesAddressByHost checks that servers on one address with a host
-// each load, and that a messenger with no token is not checked, since neither
-// of its servers starts.
+// Servers on one address with different hosts load, and a messenger without a
+// token is not checked.
 func TestConfigSharesAddressByHost(t *testing.T) {
     var shared = "[telegram]\ntoken = \"t\"\nlisten = \"127.0.0.1:8443\"\nhost = \"hook.example.org\"\n[telegram.app]\nlisten = \"127.0.0.1:8443\"\nhost = \"app.example.org\"\n"
     if _, err := loadConfig(writeConfig(t, shared)); err != nil { t.Errorf("shared by host: %v", err) }

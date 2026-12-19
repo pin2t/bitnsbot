@@ -40,10 +40,7 @@ func TestFormatBlock(t *testing.T) {
     }
 }
 
-// A block the collector has not reached is computed for /info and for the Mini
-// App's block page, and shown, but not stored: the highest height stored is where
-// the collector resumes, so a lookup above it would step the collector over every
-// block in between.
+// A block lookup shows a block that is not cached without storing it.
 func TestBlockLookupDoesNotStore(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)
@@ -86,9 +83,7 @@ func TestBlockLookupDoesNotStore(t *testing.T) {
     }
 }
 
-// The collector used to keep its place in cursors. A row left there by that
-// version is dropped on open, rather than sitting beside the table that is now
-// the place and disagreeing with it.
+// Opening the database deletes a "blocks" row from cursors.
 func TestOpenDBDropsTheOldBlocksCursor(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "watches.db")
     if err := openTestDB(path); err != nil { t.Fatalf("openTestDB: %v", err) }
@@ -101,8 +96,8 @@ func TestOpenDBDropsTheOldBlocksCursor(t *testing.T) {
     }
 }
 
-// An empty miner is the unattributed placeholder, in the reader's language; a
-// real pool name passes through untouched.
+// An empty miner renders as the translated placeholder, and a pool name as it
+// is.
 func TestMinerName(t *testing.T) {
     if got := minerName("", ""); got != "Unknown" {
         t.Errorf(`minerName("", "") = %q, want the English placeholder`, got)
@@ -115,27 +110,8 @@ func TestMinerName(t *testing.T) {
     }
 }
 
-// The Mini App's block list windows the blocks bucket by height rather than
-// by an offset, which is what keeps a batch stable while the chain grows at the
-// head. The cursor arithmetic is where that can go wrong, so this drives it
-// against a real database.
-//
-// the newest batch, newest first, with more below it
-//
-// the next batch continues strictly below it — no row is repeated, and none
-// is skipped
-//
-// a height the bucket does not hold still starts below it
-//
-// what a new block prepends: everything above the height the list topped out
-// at, and nothing that is already on screen
-//
-// nothing new is a legitimate answer, and the sentinel keeps its height
-//
-// more new blocks than a batch holds is what tells the app to replace the
-// whole list rather than prepend a piece of it
-//
-// Back restores everything from the tip down to the block that was opened
+// The block list's windows by height repeat and skip no row: the newest batch,
+// the next one, what a new block adds, and a list restored by Back.
 func TestAppBlocksWindows(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)

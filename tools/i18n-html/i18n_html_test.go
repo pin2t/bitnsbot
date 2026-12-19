@@ -5,10 +5,8 @@ import "path/filepath"
 import "strings"
 import "testing"
 
-// reference is a page carrying every shape the stripper has to get right: text
-// between tags, actions in text, a translatable attribute and a structural one,
-// a raw <script> body holding both a "<" and some markup in a string, and a
-// <style> block.
+// reference is a page with text, actions, attributes, a script and a style
+// block.
 const reference = `<!doctype html>
 <html>
 <head>
@@ -30,7 +28,7 @@ const reference = `<!doctype html>
 </html>
 `
 
-// A translation that only rewrote words is the same page.
+// translated is the same page with only its words changed.
 const translated = `<!doctype html>
 <html>
 <head>
@@ -57,15 +55,14 @@ func same(t *testing.T, a, b string) bool {
     return diff(strip(a), strip(b)) == ""
 }
 
-// Rewriting the words — including the ones inside a script, a style and a
-// translatable attribute — leaves the page the same page.
+// A translation that changes only the words passes.
 func TestTranslationPasses(t *testing.T) {
     if d := diff(strip(reference), strip(translated)); d != "" {
         t.Errorf("a translation that only changed words was rejected:\n%s", d)
     }
 }
 
-// What the check exists to catch: markup that drifted.
+// A translation whose markup differs fails.
 func TestStructuralDriftFails(t *testing.T) {
     for _, c := range []struct{ name, broken string }{
         {"a renamed class", strings.Replace(translated, `class="note"`, `class="not"`, 1)},
@@ -83,10 +80,7 @@ func TestStructuralDriftFails(t *testing.T) {
     }
 }
 
-// Cosmetic differences a translator legitimately introduces must not fail: a
-// longer word wraps its attributes differently.
-//
-// and an HTML comment is neither structure nor translatable text
+// Differences in whitespace and comments are ignored.
 func TestFormattingIsIgnored(t *testing.T) {
     var rewrapped = strings.Replace(translated,
         `<input id="q" placeholder="Транзакция, блок или адрес"
@@ -103,7 +97,7 @@ func TestFormattingIsIgnored(t *testing.T) {
     }
 }
 
-// The stripper keeps exactly the parts a translation must reproduce.
+// The skeleton keeps tags, attributes and actions only.
 func TestSkeletonKeepsStructureOnly(t *testing.T) {
     var got = strings.Join(strip(reference), "\n")
     for _, want := range []string{
@@ -125,12 +119,7 @@ func TestSkeletonKeepsStructureOnly(t *testing.T) {
     }
 }
 
-// A "<" inside a script is arithmetic, not a tag. Reading it as one made the
-// scanner swallow whatever followed, which differed between two translations
-// and failed a page that was in fact identical.
-//
-// The cost of that, stated outright: markup a script writes is invisible to
-// the check, so a translation may rename a class there and get away with it.
+// The contents of a script are ignored.
 func TestScriptBodyIsNotMarkup(t *testing.T) {
     var got = strings.Join(strip(reference), "\n")
     if strings.Count(got, "<script>") != 1 || strings.Count(got, "</script>") != 1 {
@@ -144,13 +133,8 @@ func TestScriptBodyIsNotMarkup(t *testing.T) {
     }
 }
 
-// Which file is a translation of which.
-//
-// not a language tag, so it is a reference of its own rather than a
-// translation into "min"
-//
-// three letters is a real ISO 639-3 code, but reading a build artifact
-// as a translation is the worse mistake
+// A translation is matched to its reference by a two-letter language in its
+// name.
 func TestSplitNamesTheReference(t *testing.T) {
     for _, c := range []struct{ path, base, lang string }{
         {"app/app.html", "app/app", ""},
@@ -167,7 +151,7 @@ func TestSplitNamesTheReference(t *testing.T) {
     }
 }
 
-// End to end over real files, which is how the tool is actually run.
+// A directory of real files is checked.
 func TestRunOverADirectory(t *testing.T) {
     var dir = t.TempDir()
     var write = func(name, body string) {
@@ -189,7 +173,7 @@ func TestRunOverADirectory(t *testing.T) {
     }
 }
 
-// The repo's own pages are what this exists for.
+// The repo's own pages pass.
 func TestAppPagesMatch(t *testing.T) {
     var want, err = skeleton("../../telegram/app.html")
     if err != nil { t.Fatal(err) }

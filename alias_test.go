@@ -12,16 +12,8 @@ import "bitnsbot/core/coretest"
 import "bitnsbot/txwatches"
 import "bitnsbot/watches"
 
-// Renaming has to reach three places at once: the stored record, the notifier
-// goroutine (which holds its alias by value, so it is restarted) and any
-// confirmation already pending. This drives the whole path — watch, rename,
-// then a transaction — and reads the alias off the message that comes out.
-//
-// the app's two steps: the bell files the watch, then the dialog names it
-//
-// the notifier holds its alias by value, so this is what the restart buys
-//
-// and the confirmation the mempool sighting queued carries it too
+// Renaming a watch changes the stored row, the running notifier and any
+// pending confirmation.
 func TestSetAliasRenamesALiveWatch(t *testing.T) {
     var sentMu sync.Mutex
     var sent []string
@@ -101,8 +93,7 @@ func TestSetAliasRenamesALiveWatch(t *testing.T) {
     }
 }
 
-// Renaming is chat-scoped like every other watch operation, and a watch nobody
-// holds is not renamed into existence.
+// Renaming touches only the chat's own watch, and creates none.
 func TestSetAliasIsScopedToTheChat(t *testing.T) {
     openTestDB(filepath.Join(t.TempDir(), "watches.db"))
     defer closeDB()
@@ -123,8 +114,7 @@ func TestSetAliasIsScopedToTheChat(t *testing.T) {
     }
 }
 
-// A transaction watch is renamed in the in-memory list the same way, and shows
-// up renamed in /watches.
+// A transaction watch is renamed, and /watches shows the new name.
 func TestSetAliasOnATransactionWatch(t *testing.T) {
     openTestDB(filepath.Join(t.TempDir(), "watches.db"))
     defer closeDB()

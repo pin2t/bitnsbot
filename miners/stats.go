@@ -10,29 +10,23 @@ import "bitnsbot/logging"
 import "bitnsbot/progress"
 import "bitnsbot/cursors"
 
-// cooldownPeriod is how long a catch-up rests after each chunk of a long
-// gap, so hours of catch-up do not hold the node at full tilt for all of it. A
-// package var so tests do not sit through it.
+// cooldownPeriod is how long a catch-up rests after each chunk.
 var cooldownPeriod = 1 * time.Minute
 
-// chunkSize bounds how many blocks are aggregated in memory before a database
-// flush, so catching up a large gap doesn't build one giant transaction.
+// chunkSize bounds how many blocks are aggregated in memory before a flush.
 var chunkSize int64 = 1000
 
-// work per block ≈ difficulty × 2^32 (the expected number of hashes).
+// workPerDifficulty is the expected number of hashes per block at difficulty
+// 1.
 const workPerDifficulty = 4294967296.0
 const secondsPerBlock = 600.0
 
-// joulesPerHash assumes the most modern mining hardware: the latest hydro-cooled
-// ASICs (Antminer S23-class) run at about 10 J/TH, i.e. 1e-11 J/hash. Real fleets
-// mix in older, less efficient machines, so this is a lower bound on the true
-// draw — the "if they ran today's best gear" figure.
+// joulesPerHash is the efficiency of the most modern mining hardware, about 10
+// J/TH.
 const joulesPerHash = 1.0e-11
 
-// Update aggregates every block from the cursor to tip into the per-pool
-// rows. The bot's one index catch-up goroutine calls it after fetching the
-// tip once, so the tip parameter is what a block notification's one tip read
-// serves.
+// Update adds every block from the cursor to tip to the per-pool statistics,
+// in chunks.
 func Update(tip int64) {
     if empty() { return }
     var ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
@@ -129,7 +123,7 @@ func Update(tip int64) {
 
 func cursor() (last int64, ok bool) { return cursors.Get(cursors.Miners) }
 
-// Stat is the public per-miner view returned by Top.
+// Stat is one pool's statistics.
 type Stat struct {
     Name          string
     Blocks        int64
@@ -139,22 +133,16 @@ type Stat struct {
     lastWork      float64 // work of this miner's most recent block
 }
 
-// Top returns the n miners with the most blocks mined, sorted descending. The
-// consumption estimate is the miner's current hashrate — its share of the total
-// blocks mined across all tracked miners times the current network hashrate
-// (LastWork, the work of its most recent block, over the 10-minute block target)
-// — at joulesPerHash. LastWork is what makes it *current*: it carries the
-// difficulty in force now, where the accumulated Work would average in every
-// past difficulty epoch.
+// Top returns the n pools with the most blocks, ties broken by name.
+// Consumption is estimated from the pool's share of all blocks at the current
+// difficulty.
 func Top(n int) []Stat {
     var out = all()
     if len(out) > n { out = out[:n] }
     return out
 }
 
-// Get returns one miner's statistics by name. It builds the whole set because
-// the consumption estimate is a *share* — a miner's blocks against every tracked
-// block — so one miner's figure cannot be computed from its own record alone.
+// Get returns one pool's statistics by name.
 func Get(name string) (Stat, bool) {
     for _, s := range all() {
         if s.Name == name { return s, true }
@@ -162,19 +150,13 @@ func Get(name string) (Stat, bool) {
     return Stat{}, false
 }
 
-// Consumption is the power, in gigawatts, drawn by a pool finding share of the
-// blocks at difficulty: that share of the hashrate the difficulty implies
-// (difficulty × 2^32 hashes over the 600-second target), at joulesPerHash. Top's
-// figures and the Mini App's miner chart both go through it, so the two cannot
-// disagree about what a share of the network costs.
+// Consumption is the power, in gigawatts, drawn by a pool that finds share of
+// the blocks at difficulty, at joulesPerHash.
 func Consumption(share, difficulty float64) float64 {
     return share * difficulty * workPerDifficulty / secondsPerBlock * joulesPerHash / 1e9
 }
 
-// A pool with no blocks is one the definitions name and the collector has
-// never attributed a block to. It is not a statistic: reporting it would fill
-// /miners with zeroes on a fresh install, and hand the app's miner page
-// zeroes to present as fact.
+// all is every pool's statistics, the pools with no blocks left out.
 func all() []Stat {
     if db == nil { return nil }
     var out []Stat

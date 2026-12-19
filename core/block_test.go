@@ -11,17 +11,8 @@ import "testing"
 import "bitnsbot/core"
 import "bitnsbot/core/coretest"
 
-// Two real blocks from a Bitcoin Core v31.1.0 regtest node, as getblock
-// verbosity 3 reported them (testdata/block<h>.json). Block 113's second
-// transaction spends a P2PKH, a P2SH, a P2WPKH and a taproot output at once, and
-// pays an OP_RETURN among its outputs; genesis is the block whose coinbase pays
-// a bare public key.
-//
-// What the JSON is read into is checked against sources that share nothing with
-// it: the outputs and the header's time against what /rest/block served for the
-// same blocks, and the spent prevouts against what /rest/spenttxouts served for
-// block 113. tools/addrindex holds its block-file parser to those same outputs,
-// reading the serialized blocks themselves.
+// Two regtest blocks read through BlockAt give the outputs, time and prevouts
+// known for them. They cover P2PK, P2PKH, P2SH, P2WPKH, taproot and OP_RETURN.
 func TestRPCReadsTheBlock(t *testing.T) {
     var outputs = map[int][][]core.Payment{
         0: {{{Script: mustHex(t, "4104678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5fac"), Sat: 5000000000}}},
@@ -62,10 +53,7 @@ func TestRPCReadsTheBlock(t *testing.T) {
     }
 }
 
-// Core reports an amount as a BTC number, and a float's nearest value to one is
-// often a hair under it: 0.29 BTC times 1e8 is 28999999.999999996. So the
-// satoshi are rounded, never truncated — one short, and a balance summed from
-// genesis ends a satoshi out for every such amount.
+// Amounts are rounded to whole satoshi, not truncated.
 func TestRPCAmountsAreExactSatoshi(t *testing.T) {
     var blk, err = blockFrom(t, `{"tx":[{"vin":[`+
         `{"prevout":{"value":0.29,"scriptPubKey":{"hex":"51"}}},`+
@@ -81,16 +69,14 @@ func TestRPCAmountsAreExactSatoshi(t *testing.T) {
     }
 }
 
-// A script that is not hex is an error, not an empty script: an empty one is
-// skipped by every scan, so the payment would vanish without a word.
+// A script that is not hex is an error.
 func TestRPCRefusesAMalformedScript(t *testing.T) {
     var _, err = blockFrom(t, `{"tx":[{"vout":[{"value":1,"scriptPubKey":{"hex":"not hex"}}]}]}`, 1)
     if err == nil { t.Error("a script that is not hex was accepted") }
 }
 
-// blockFrom reads height through BlockAt from a node that knows one block,
-// whatever height is asked for, and answers getblock at verbosity 3 with the JSON
-// verbose.
+// blockFrom reads height through BlockAt from a node that answers getblock
+// with the JSON verbose.
 func blockFrom(t *testing.T, verbose string, height int) (core.Block, error) {
     coretest.Start(t, func(method string, params []any) (any, error) {
         switch {

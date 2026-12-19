@@ -12,8 +12,7 @@ import "testing"
 import "time"
 import "bitnsbot/logging"
 
-// lockedLog is a log destination a test can read while the server's own
-// goroutine may still be writing its status line to it.
+// lockedLog is a log destination that is safe to read while it is written.
 type lockedLog struct {
     mu  sync.Mutex
     buf bytes.Buffer
@@ -25,7 +24,7 @@ func (l *lockedLog) Write(p []byte) (int, error) {
     return l.buf.Write(p)
 }
 
-// lines is what has been logged that contains marker, one entry a line.
+// lines is the logged lines that contain marker.
 func (l *lockedLog) lines(marker string) []string {
     l.mu.Lock()
     defer l.mu.Unlock()
@@ -36,10 +35,8 @@ func (l *lockedLog) lines(marker string) []string {
     return out
 }
 
-// A request to the Mini App is logged with the reader's address and the language
-// the page answered in, and the second request for a card says it was served
-// from the cache — which is what pins that cached() reaches the writer Log
-// handed it, rather than one a wrapper in between put there.
+// A request is logged with its address and language, and a cached answer is
+// marked.
 func TestRequestsAreLogged(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options())
     var data = signInitData("TESTTOKEN", map[string]string{

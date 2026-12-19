@@ -5,26 +5,15 @@ import "strings"
 import "time"
 import "bitnsbot/chats"
 
-// trans holds translations for a single language, mapping English source strings
-// to translated strings. A nil or empty trans is valid and falls back to the
-// original English string.
+// trans holds one language's translations, keyed by the English source string.
+// A missing key falls back to itself.
 type trans map[string]string
 
-// english is the default table, and it is deliberately almost empty: an English
-// source string is its own translation, and String returns a key it does not
-// hold unchanged. What it does hold are the **context keys** — a key that is not
-// itself the word to show, because one English word needs different translations
-// in different places. "average-tx" is the average transaction *size*, which
-// Russian declines differently from the average *fee* (`средний` against
-// `средняя`), so those two call sites cannot share one "average" key. Every
-// context key has to be here, or an English reader is shown the key itself.
-//
-// It sits outside the i18n-vet markers on purpose: a marked section must carry
-// every translated string, and this one carries only the keys that need it.
+// english holds only the context keys: keys that are not themselves the word
+// to show, used where one English word needs several translations.
 var english = trans{
 	"average-tx": "average",
-	// a month on its own ("may 2026"), which Russian declines differently from one
-	// following a day ("14 may"): "май 2026" against "14 мая"
+	// a month on its own, as against one following a day
 	"jan-alone": "jan",
 	"feb-alone": "feb",
 	"mar-alone": "mar",
@@ -39,9 +28,7 @@ var english = trans{
 	"dec-alone": "dec",
 }
 
-// langTrans holds per-language translation maps. English is not among them — it
-// is the default, held separately in english above, and Sprintf/String fall back
-// to the original source string when no translation is found.
+// langTrans holds the translations per language. English is not among them.
 var langTrans = map[string]trans{
 	// i18n-vet:translation ru
 	"ru": {
@@ -431,29 +418,21 @@ var langTrans = map[string]trans{
 	// i18n-vet:end translation
 }
 
-// chatLang is the language a chat's client last reported, "" when it never has
-// — kept by the chats package, so it survives a restart.
+// chatLang is the language a chat's client last reported, "" when it never
+// has.
 func chatLang(platform string, chat int64) string { return chats.Language(platform, chat) }
 
-// i18n returns the trans for a chat's language. Sprintf and String fall back to
-// the original English string when the key is missing.
+// i18n returns the translations for a chat's language.
 func i18n(platform string, chat int64) trans { return i18nl(chatLang(platform, chat)) }
 
-// i18nl is the same lookup by language code rather than by chat, and is what the
-// Mini App translates through: its reader's language arrives with the request
-// (signed into initData, or asked for in Accept-Language) and there is no chat
-// behind it at all. English and a language we have no table for both return the
-// english table rather than nil — a source string is still its own translation,
-// since String passes a key it does not hold straight through, but a context key
-// has to resolve to a readable word in every language and English is where that
-// word lives.
+// i18nl returns the translations for a language code, english when there are
+// none.
 func i18nl(lang string) trans {
 	if t, ok := langTrans[lang]; ok { return t }
 	return english
 }
 
-// Sprintf works like fmt.Sprintf but translates the format string first. If no
-// translation exists, it falls back to the original format string.
+// Sprintf is fmt.Sprintf with the format string translated.
 func (t trans) Sprintf(format string, a ...any) string {
 	if t != nil {
 		if translated, ok := t[format]; ok {
@@ -463,8 +442,7 @@ func (t trans) Sprintf(format string, a ...any) string {
 	return fmt.Sprintf(format, a...)
 }
 
-// String returns a translated string for the given key. If no translation
-// exists, it returns the key unchanged.
+// String returns the translation of s, or s itself when there is none.
 func (t trans) String(s string) string {
 	if t != nil {
 		if translated, ok := t[s]; ok {
@@ -474,20 +452,13 @@ func (t trans) String(s string) string {
 	return s
 }
 
-// pluralTr holds one language's plural forms, already split: a key names the
-// unit ("hour", "minute-ago") and its forms are the phrases to choose from, each
-// holding one %d for the count. A language lists as many forms as it has, and
-// the count of them is the rule Plural applies.
+// pluralTr holds one language's plural forms: a key names the unit and its
+// forms each hold one %d. The number of forms decides the rule Plural applies.
 type pluralTr map[string][]string
 
-// plurals is kept apart from langTrans because a form is chosen by a count, not
-// looked up by its English text: the key is a name, and English is a table
-// here like any other, since a name is not something to show. Each phrase is
-// one key, "ago" included, because Spanish puts "hace" first and Russian
-// declines the unit before "назад" ("1 минуту назад", not "1 минута"). The
-// "-after" units follow "after", which Russian puts in the accusative ("через 1
-// минуту"), where a period's are nominative ("1 минута"). i18n-vet checks every
-// key a call site names against every section between its markers.
+// plurals holds the plural forms per language, English included. The "-ago"
+// keys are whole phrases and the "-after" ones follow "after". i18n-vet checks
+// the keys between the markers.
 var plurals = map[string]pluralTr{
 	// i18n-vet:plurals en
 	"en": {
@@ -539,19 +510,14 @@ var plurals = map[string]pluralTr{
 	// i18n-vet:end plurals
 }
 
-// i18np returns the plural forms for a language, English for "" and for any
-// language there are none for — the way i18nl falls back to the english table.
+// i18np returns the plural forms for a language, English when there are none.
 func i18np(lang string) pluralTr {
 	if p, ok := plurals[lang]; ok { return p }
 	return plurals["en"]
 }
 
-// Plural renders n in the form its count needs. The number of forms picks the
-// rule: two is English and Spanish (one, and everything else, zero included),
-// three is Russian (1, 21 and 101 take the first; 2-4, 22-24 the second, but
-// not 12-14; the rest the third). A key the language lacks falls back to
-// English's forms, and a key nobody has to the count and the name, so a missing
-// entry reads oddly rather than crashing a reply.
+// Plural renders n in the form its count needs: two forms are one and other,
+// three follow the Russian rule. A missing key falls back to English.
 func (p pluralTr) Plural(n int64, key string) string {
 	var forms, ok = p[key]
 	if !ok { forms, ok = plurals["en"][key] }
@@ -567,11 +533,10 @@ func (p pluralTr) Plural(n int64, key string) string {
 	return fmt.Sprintf(forms[i], n)
 }
 
-// DateTime formats tm as "2 January 2006 15:04" using the English month name,
-// then replaces it with the translation for this language if one exists.
+// DateTime formats tm as "2 January 2006 15:04" with the month translated.
 func (t trans) DateTime(tm time.Time) string { return t.date(tm, "2 January 2006 15:04") }
 
-// Date is DateTime without the clock time, for a field where the hour is noise.
+// Date is DateTime without the clock time.
 func (t trans) Date(tm time.Time) string { return t.date(tm, "2 January 2006") }
 
 func (t trans) date(tm time.Time, layout string) string {

@@ -13,27 +13,20 @@ import "bitnsbot/logging"
 
 var db *sql.DB
 
-// a rate whose nearest stored sample is more than this far from the wanted time
-// is treated as unavailable. It spans more than a day so the daily-granularity
-// backfilled history (samples at 00:00 UTC) still matches a transaction at any
-// time of day; recent live samples (every 5 min) match far more tightly anyway.
+// tolerance is how far from the wanted time the nearest sample may be.
 const tolerance = 36 * time.Hour
 
-// backfilled history reaches back to bitcoin's earliest market price (2009); if
-// the oldest stored sample is already this old we've backfilled before and skip
-// re-downloading it. Live updates alone can't produce a sample this old on a
-// newly deployed bot, so it cleanly distinguishes "backfilled" from "just started".
+// historyHorizon is how old the oldest sample must be for the history to count
+// as backfilled.
 const historyHorizon = 3 * 365 * 24 * time.Hour
 
-// a stored sample: a USD/BTC price at a point in time. The timestamp is the
-// table's primary key, and the price is cents — an integer, to keep a price off
-// floating point the way every amount in the bot is kept off it.
+// rate is one stored sample: a USD/BTC price in cents at a time.
 type rate struct {
     Time  time.Time
     Cents int64
 }
 
-// Init stores the shared handle and creates the two tables when they are missing.
+// Init stores the handle and creates the tables when they are missing.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -55,10 +48,7 @@ func store(r rate) error {
     return err
 }
 
-// storeRates writes many records in one transaction — used for the historical
-// backfill, where per-record transactions would mean thousands of fsyncs.
-// storeRates writes the whole daily history in one transaction — thousands of
-// rows, where a statement apiece would be a commit apiece.
+// storeRates writes many samples in one transaction.
 func storeRates(rates []rate) error {
     logging.Db("store %d rates", len(rates))
     if db == nil { return nil }
@@ -84,15 +74,12 @@ func storeRates(rates []rate) error {
     return tx.Commit()
 }
 
-// Add stores a current BTC/USD rate (assumed USD), timestamped now.
+// Add stores a current USD/BTC rate.
 func Add(usd float64) error {
     return store(rate{Time: time.Now(), Cents: int64(math.Round(usd * 100))})
 }
 
-// Last returns the most recently stored USD rate, reading only from the database
-// (never from an online API); false if none is stored.
-//
-// the newest sample is the largest primary key, which is the index's own end
+// Last returns the newest stored rate, false when there is none.
 func Last() (float64, bool) {
     if db == nil { return 0, false }
     logging.Db("last rate")
@@ -103,12 +90,8 @@ func Last() (float64, bool) {
     return float64(cents) / 100, true
 }
 
-// At returns the stored USD rate closest in time to t, or false if none is within
-// tolerance (e.g. the transaction predates our rate history).
-//
-// The nearest sample is one of two rows: the last at or before the wanted
-// time, and the first after it. Both are one index seek, where scanning for
-// the smallest difference would read the whole series.
+// At returns the stored rate closest in time to t, false when none is within
+// tolerance.
 func At(t time.Time) (float64, bool) {
     if db == nil { return 0, false }
     logging.Db("rate at %d", t.Unix())
@@ -130,9 +113,7 @@ func At(t time.Time) (float64, bool) {
     return float64(best) / 100, true
 }
 
-// hasHistory reports whether the store already holds deep (backfilled) history —
-// the oldest sample being years old, which live updates alone can't produce for
-// a newly deployed bot.
+// hasHistory reports whether the daily history has been backfilled.
 func hasHistory() bool {
     if db == nil { return false }
     logging.Db("has history")
@@ -151,17 +132,14 @@ type source struct {
     parse func([]byte) (float64, error)
 }
 
-// sources are the free, no-auth BTC/USD price endpoints averaged on each update.
-// Overridden in tests to point at local servers.
+// sources are the price endpoints averaged on each update.
 var sources = []source{
     {"coingecko", "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", parseCoinGecko},
     {"coinbase", "https://api.coinbase.com/v2/prices/BTC-USD/spot", parseCoinbase},
     {"blockchain.info", "https://blockchain.info/ticker", parseBlockchainInfo},
 }
 
-// historyURL is blockchain.info's daily BTC/USD market-price chart — the whole
-// history back to 2009 in one no-auth request. A package var so tests can point
-// it at a local server.
+// historyURL is blockchain.info's daily BTC/USD price chart since 2009.
 var historyURL = "https://api.blockchain.info/charts/market-price?timespan=all&format=json&sampled=false"
 
 func parseCoinGecko(body []byte) (float64, error) {
@@ -256,9 +234,7 @@ func fetchHistory() ([]rate, error) {
     }
 }
 
-// backfill loads the full daily BTC/USD history once, so /info on an old
-// transaction can show a USD value from around its block time instead of
-// nothing. Skipped when the store already holds backfilled history.
+// backfill loads the full daily history, unless it is stored already.
 func backfill() {
     if hasHistory() { return }
     var records, err = fetchHistory()
@@ -274,8 +250,7 @@ func backfill() {
     logging.Info("rates: stored %d historical BTC rates", len(records))
 }
 
-// update fetches every source, averages the ones that succeeded, and stores a
-// single averaged rate. If all sources fail nothing is stored.
+// update fetches every source and stores the average of those that succeeded.
 func update() {
     var sum float64
     var names []string
@@ -301,10 +276,7 @@ func update() {
     updateMarket()
 }
 
-// updateMarket refreshes the stored capitalisation and volume. It runs on the
-// price updater's tick rather than per /market command so the command reads the
-// database like every other one, and so a rate-limited or down API costs a stale
-// figure rather than a failed reply.
+// updateMarket fetches and stores the market capitalisation and volume.
 func updateMarket() {
     var m, ok = Snapshot()
     if !ok { return }
@@ -315,8 +287,8 @@ func updateMarket() {
     logging.Info("rates: market cap $%.0f, 24h volume $%.0f", m.MarketCap, m.Volume24h)
 }
 
-// Start backfills the historical daily rates once, fetches an initial current
-// rate, then refreshes every 5 minutes.
+// Start backfills the daily history and then refreshes the rate and market
+// figures every 5 minutes.
 func Start() {
     go func() {
         backfill()
@@ -329,15 +301,12 @@ func Start() {
     }()
 }
 
-// marketURL is CoinGecko's one-call snapshot of price, market capitalisation and
-// 24h volume — free and no-auth, like the price sources. A package var so tests
-// point it at a local server.
+// marketURL is CoinGecko's snapshot of price, market capitalisation and 24h
+// volume.
 var marketURL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true"
 
-// Market is the snapshot behind /market. Price also comes from the stored rate
-// history (Last), but capitalisation and volume have no other source, so they
-// are fetched live and reported as unavailable when the fetch fails rather than
-// failing the whole command.
+// Market is a snapshot of the price, market capitalisation and 24h volume, in
+// USD.
 type Market struct {
     Price     float64
     MarketCap float64
@@ -357,9 +326,7 @@ func parseMarket(body []byte) (Market, error) {
     return Market{Price: v.Bitcoin.USD, MarketCap: v.Bitcoin.MarketCap, Volume24h: v.Bitcoin.Volume}, nil
 }
 
-// Snapshot fetches the current market figures. Unlike the price updater it is
-// called per command rather than on a timer, so it makes no attempt to average
-// across sources — only CoinGecko publishes capitalisation and volume for free.
+// Snapshot fetches the current market figures, false when the fetch failed.
 func Snapshot() (Market, bool) {
     logging.Net("rates: GET %s", marketURL)
     var resp, err = httpClient.Get(marketURL)
@@ -386,11 +353,7 @@ func Snapshot() (Market, bool) {
     return m, true
 }
 
-// market is one stored market snapshot, keyed by Unix timestamp like the
-// rate records so the newest is the last key in the bucket.
-// cents is how money is stored, the unit the rates table already keeps a price
-// in: a market capitalisation in trillions has no business being a float64 that
-// drifts.
+// cents converts dollars to whole cents, the unit money is stored in.
 func cents(usd float64) int64 { return int64(math.Round(usd * 100)) }
 
 func storeMarket(m Market) error {
@@ -403,9 +366,7 @@ func storeMarket(m Market) error {
     return err
 }
 
-// LastMarket returns the most recently stored snapshot. /market reads this
-// rather than fetching, so the command never depends on a third-party API being
-// reachable at the moment someone types it.
+// LastMarket returns the newest stored snapshot.
 func LastMarket() (Market, bool) {
     if db == nil { return Market{}, false }
     logging.Db("rates: market")
@@ -417,10 +378,8 @@ func LastMarket() (Market, bool) {
     return Market{Price: float64(price) / 100, MarketCap: float64(cap_) / 100, Volume24h: float64(volume) / 100}, true
 }
 
-// Price renders an exact dollar amount with cents and comma-grouped thousands:
-// "$66,202.00". main's `usd` drops cents from $100 up, which is right for
-// transaction amounts where they are noise, but wrong on a price quote where
-// they are the point.
+// Price renders a dollar amount with cents and comma-grouped thousands:
+// "$66,202.00".
 func Price(usd float64) string {
     var sign = ""
     if usd < 0 { sign, usd = "-", -usd }
@@ -438,11 +397,8 @@ func comma(n int64) string {
     return s
 }
 
-// Change renders a move against an earlier price as both an absolute amount and
-// a percentage, always signed so a glance shows direction: "+$1,608.42 (+2.49%)".
-// The percentage has at most two decimals, trailing zeros trimmed.
-//
-// Price() carries the minus itself
+// Change renders a price move as a signed amount and percentage: "+$1,608.42
+// (+2.49%)".
 func Change(now, then float64) string {
     var delta = now - then
     var sign = "+"

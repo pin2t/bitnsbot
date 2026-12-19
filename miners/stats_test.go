@@ -10,8 +10,8 @@ import "testing"
 import "time"
 import "bitnsbot/core/coretest"
 
-// mined is what one block's coinbase says: every address it pays, the fees on
-// top of the subsidy, and the difficulty the block was mined at.
+// mined is one block's coinbase: the addresses it pays, its fees, and the
+// block's difficulty.
 type mined struct {
     addresses  []string
     fees       int64
@@ -21,9 +21,8 @@ type mined struct {
 // subsidy is the block reward at every height these tests use.
 const subsidy = 5000000000
 
-// chain is a node holding blocks, which the collector reads over RPC the way it
-// reads a real one. Every height whose hash is asked for is recorded in fetched,
-// after onBlock has run, and a height in err answers with the node's error.
+// chain is a node holding blocks. It records every height asked for in
+// fetched, after onBlock has run, and refuses those in err.
 type chain struct {
     tip     int64
     blocks  map[int64]mined
@@ -38,9 +37,8 @@ func node(t *testing.T, c *chain) *chain {
     return c
 }
 
-// respond names each block by its height and its coinbase by the block, and pays
-// the coinbase's whole output to its last address: the payout is not the first
-// output in a real coinbase either, so attribution has to look at them all.
+// respond names each block by its height and pays its coinbase's whole output
+// to its last address.
 func (c *chain) respond(method string, params []any) (any, error) {
     switch method {
     case "getblockcount":
@@ -68,8 +66,7 @@ func (c *chain) respond(method string, params []any) (any, error) {
     return nil, fmt.Errorf("unexpected call %s %v", method, params)
 }
 
-// seedAddresses puts the addresses into their pools' rows the way the definitions
-// refresh would, and rebuilds the in-memory mappings attribution reads.
+// seedAddresses stores addresses with their pools and reloads the mappings.
 func seedAddresses(t *testing.T, addrs map[string]string) {
     t.Helper()
     var byPool = map[string][]string{}
@@ -88,10 +85,7 @@ type aggregate struct {
     LastWork float64
 }
 
-// statOf reads one pool's aggregate, which every row of that pool repeats.
-//
-// an aggregate over no rows comes back as NULL, which is a pool with
-// nothing gathered rather than an error
+// statOf reads one pool's aggregate, zero when nothing is gathered.
 func statOf(t *testing.T, name string) aggregate {
     t.Helper()
     var s aggregate
@@ -119,8 +113,7 @@ func setCooldown(t *testing.T, p time.Duration) {
     cooldownPeriod = p
 }
 
-// Satoshi amounts are exact integers, so they compare exactly — the float
-// tolerance below exists for Work and ConsumptionGW, which genuinely are floats.
+// equalSat compares satoshi amounts exactly.
 func equalSat(t *testing.T, label string, got, want int64) {
     if got != want {
         t.Fatalf("%s = %d, want %d", label, got, want)
@@ -133,13 +126,8 @@ func equal(t *testing.T, label string, got, want float64) {
     }
 }
 
-// blocks 1..5: PoolA mines 1, 3 (via a *second* address, which must combine into
-// the same name) and 5; PoolB mines 2; block 4 is an unknown miner and is skipped.
-// Block 3's payout is not the first coinbase output — real coinbases put witness
-// commitments and other outputs alongside it — so every address must be checked.
-// Block 5 is at a higher difficulty — a retarget — so LastWork differs from the
-// per-block average and the consumption estimate can be told apart from one built
-// on accumulated work.
+// chainFixture is blocks 1..5: PoolA mines 1, 3 and 5 through two addresses,
+// PoolB mines 2, and 4 is unknown. Block 5 has a higher difficulty.
 func chainFixture() *chain {
     var lo, hi = 1.0e14, 1.4e14
     return &chain{
@@ -159,7 +147,7 @@ func fixtureDB(t *testing.T) {
     seedAddresses(t, map[string]string{"aA": "PoolA", "aA2": "PoolA", "aB": "PoolB"})
 }
 
-// the unknown miner's block is not attributed to anyone
+// Blocks are aggregated by pool, and an unknown miner's block is skipped.
 func TestCollectStats(t *testing.T) {
     fixtureDB(t)
     setChunk(t, 1000)
@@ -180,9 +168,7 @@ func TestCollectStats(t *testing.T) {
     if !ok || last != 5 { t.Fatalf("cursor = (%d, %v), want (5, true)", last, ok) }
 }
 
-// share of the 4 attributed blocks × the *current* network hashrate (last
-// block's difficulty × 2^32 ÷ 600s) × 1e-11 J/hash, in GW. Using accumulated
-// work instead would give 4.87 GW for PoolA, so this pins the LastWork formula.
+// Consumption uses the last block's difficulty, not the accumulated work.
 func TestTopConsumption(t *testing.T) {
     fixtureDB(t)
     setChunk(t, 1000)
@@ -204,9 +190,7 @@ func TestTopConsumption(t *testing.T) {
     }
 }
 
-// A gap larger than chunkSize is processed in chunks, each flushed to the
-// database before the next starts — the source's hook asserts that block 1's
-// stats are already persisted by the time the second chunk begins.
+// A gap larger than chunkSize is flushed chunk by chunk.
 func TestCollectChunks(t *testing.T) {
     fixtureDB(t)
     setChunk(t, 2)
@@ -227,12 +211,7 @@ func TestCollectChunks(t *testing.T) {
     if last != 5 { t.Fatalf("cursor last = %d, want 5", last) }
 }
 
-// A second run resumes at the cursor: only the new blocks are fetched, and their
-// stats add to what is already stored.
-//
-// the window is over the total attributed blocks now (pool A 3 + pool B 3 = 6)
-//
-// equal block counts tie-break by name, so the list is stable across calls
+// A second run reads only the new blocks and adds to what is stored.
 func TestCollectResumes(t *testing.T) {
     fixtureDB(t)
     setChunk(t, 1000)
@@ -264,8 +243,7 @@ func TestCollectResumes(t *testing.T) {
     }
 }
 
-// Until the pool address list has been fetched nothing can be attributed, so the
-// collector stays put rather than burning its initial window on "unknown".
+// Nothing is collected until the pool addresses are loaded.
 func TestCollectWaitsForAddresses(t *testing.T) {
     openTestDB(t)
     setChunk(t, 1000)
@@ -275,9 +253,7 @@ func TestCollectWaitsForAddresses(t *testing.T) {
     if _, ok := cursor(); ok { t.Fatal("cursor was stored with no pool addresses loaded") }
 }
 
-// The pool definitions live in the same records as the statistics, so a pool
-// that has mined nothing this counted must not be reported as a miner with zero
-// blocks — fixtureDB defines two pools and neither has mined.
+// A pool with no blocks is not listed.
 func TestTopEmpty(t *testing.T) {
     fixtureDB(t)
     if got := Top(10); len(got) != 0 { t.Fatalf("Top on an empty bucket = %+v, want none", got) }

@@ -61,19 +61,9 @@ func startNotifyChat(platform string, chat int64, watch, alias string) {
 	}(platform, chat, watch, alias, ch, stop)
 }
 
-// addressNotification renders the mempool message for a transaction touching a
-// watched address, the ids its buttons carry, and the summary the later
-// confirmation message restates. ok is false when the transaction turns out not
-// to involve this address at all (every watcher sees every broadcast).
-//
-// The headline is a sentence rather than a field, so the whole thing reads at a
-// glance in a notification preview: the amount, where it is going, and the full
-// txid in <code> for tap-to-copy. Only the supporting figures stay in the <pre>
-// block. The txid has to sit outside that block — Telegram does not parse
-// entities inside <pre>, so a <code> there would render literally.
-//
-// part of the spend came back as change, so the address is only down
-// by the difference
+// addressNotification renders the message for a transaction touching a watched
+// address, the ids its buttons carry, and the summary its confirmation will
+// restate. ok is false when the transaction does not involve the address.
 func addressNotification(platform string, chat int64, n notification, watchID, alias string) (string, []string, txwatches.Summary, bool) {
 	var lang = chatLang(platform, chat)
 	var estimates = map[string]string{
@@ -154,9 +144,8 @@ func addressNotification(platform string, chat int64, n notification, watchID, a
 	return fmt.Sprintf("🔔 %s%s", header, fields(pairs)), ids, summary, true
 }
 
-// fields renders the aligned <pre> block a message hangs beneath, or nothing at
-// all when there is nothing to show — a coinbase or a transaction first seen
-// already mined has no fee or confirmation estimate to report.
+// fields renders label/value pairs as an aligned <pre> block, or "" when there
+// are none.
 func fields(pairs [][2]string) string {
 	if len(pairs) == 0 {
 		return ""
@@ -186,24 +175,12 @@ func notifyAddresses() (res []string) {
 	return res
 }
 
-// notified remembers which transactions have already been announced, keyed by
-// txid. Core publishes a transaction on the `rawtx` topic **twice** — once when
-// it enters the mempool and again when it is mined — so without this a watched
-// transaction produces two "New transaction" messages, the second one lacking
-// the fee and confirmation estimate because the transaction has left the mempool
-// by then. Verified against a real node: sighting #1 reports confirmations=0 and
-// is in the mempool, sighting #2 reports confirmations=1 and is not.
-//
-// Deduplicating on the txid rather than skipping confirmed transactions keeps
-// the case where a transaction is first seen *already mined* — a coinbase paying
-// a watched address, or any transaction that arrived while the bot was down —
-// which should still notify. It also collapses rebroadcasts. Only transactions
-// that matched a watch get this far, so the map stays small.
+// notified remembers the transactions already announced, by txid, since Core
+// publishes each one again when it is mined. notifiedMu guards it.
 var notifiedMu sync.Mutex
 var notified = make(map[string]time.Time)
 
-// notifiedTTL is how long a txid is remembered. It only has to outlive the gap
-// between a transaction entering the mempool and being mined.
+// notifiedTTL is how long a txid is remembered.
 const notifiedTTL = 48 * time.Hour
 
 func alreadyNotified(txid string) bool {
@@ -222,15 +199,9 @@ func alreadyNotified(txid string) bool {
 	return seen
 }
 
-// record the outpoints this transaction creates for watched addresses, so a
-// later spend of them is recognised — the bookkeeping btcd used to do inside
-// its own filter
-//
-// the decoded transaction names only the receiving addresses — its inputs are
-// bare txid:vout refs — so the *sending* addresses need the prevouts, which
-// txInputs gathers. The fee comes from getmempoolentry rather than from the
-// transaction: this is a mempool transaction, so it has no undo data and Core
-// reports neither fee nor prevout for it at verbosity 2.
+// broadcast decodes a transaction that matched a watch, adds its fee and
+// senders, and hands it to every watcher. A transaction already announced is
+// skipped.
 func broadcast(txHex string) {
 	if !core.Enabled() { return }
 	var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
@@ -276,23 +247,9 @@ func broadcast(txHex string) {
 	}
 }
 
-// seedOutpoints loads each watched address's current unspent outputs into the
-// bot's own outpoint set, in the background. This is what makes *outgoing*
-// notifications work for coins the bot did not watch arrive: a spend names only
-// outpoint it consumes, never the address, so recognising one means already
-// knowing which outpoints the address owns.
-//
-// Under btcd this seeding fed btcd's own connection-wide filter and had to
-// replay the whole address history to derive the unspent set. Core has no such
-// filter — the set lives here (see zmq.go) — and it answers the question
-// directly with scantxoutset, which takes every address at once and returns the
-// live UTXOs. That is both a smaller job and an exact one: no history paging, so
-// none of the old "a capped history loses the newest transactions" caveat.
-//
-// The scan walks the whole UTXO set and takes minutes on mainnet, which is why
-// it runs in the background and covers every address in a single pass.
-//
-// map each address's scriptPubKey so a scan hit can be attributed back
+// seedOutpoints loads the watched addresses' scripts and current unspent
+// outputs into the local matcher, in the background, so spends of them are
+// recognised.
 func seedOutpoints(addrs []string) {
 	if !core.Enabled() || len(addrs) == 0 { return }
 	go func() {
@@ -331,9 +288,8 @@ const confETAFast = "fast"
 const confETAMedium = "med"
 const confETASlow = "slow"
 
-// confEstimate maps a transaction's fee rate (sat/vB) to a rough confirmation
-// window by comparing it to the cached mempool-based fee recommendations. Returns
-// "" until the first background recomputation completes.
+// confEstimate maps a fee rate in sat/vB to a rough confirmation window by the
+// cached fee recommendations, or "" when there are none.
 func confEstimate(feeRate float64) string {
 	feesMu.Lock()
 	var rec, ok = cachedFees, cachedFeesOK
@@ -351,12 +307,8 @@ func confEstimate(feeRate float64) string {
 	}
 }
 
-// startNotify turns every persisted watchCmd back into a live watcher goroutine
-// on startup and, if core is connected, loads the watched addresses into core's
-// transaction filter so notifications resume across restarts. Only the watches
-// of the platforms running are started; one whose platform is not running this
-// time (MAX without max.token) is left in the store, untouched, for a start
-// that is.
+// startNotify starts a watcher for every stored address watch of the given
+// platforms and seeds the local matcher with them.
 func startNotify(platforms ...string) {
 	var records, err = watches.List()
 	if err != nil {
@@ -387,11 +339,8 @@ func stopNotify() {
 	txwatches.Reset()
 }
 
-// confirmationMessage restates what the mempool notification said and adds where
-// and when it landed. It carries no <pre> block: everything it reports is one
-// sentence, and the txid needs to be outside such a block anyway to be
-// tap-to-copy. The amount and recipients come from the summary recorded when the
-// transaction was first seen, so the block arriving costs no extra lookups.
+// confirmationMessage renders the message for a watched transaction that was
+// mined, restating the amount and recipients recorded when it was first seen.
 func confirmationMessage(platform string, chat int64, c txwatches.Confirmed, height int64) (string, []string) {
 	var lang = chatLang(platform, chat)
 	var elapsed = durationText(time.Since(c.WatchedAt), lang)
@@ -427,12 +376,9 @@ func confirmationMessage(platform string, chat int64, c txwatches.Confirmed, hei
 	return "🔔 " + msg, ids
 }
 
-// processConfirms notifies and drops every transaction watch whose transaction
-// appears in the just-connected block. The block's txids come from a light
-// getblock (verbosity 1); the fetch is skipped entirely when nothing is watched,
-// so an idle bot pays nothing per block. Runs off core's read-loop goroutine
-// (spawned by notifier.Handle) since it calls back into core. Each confirmation
-// goes out on the platform its watch was made on.
+// processConfirms sends a confirmation for every watched transaction in the
+// block just connected and drops its watch. Nothing is fetched when nothing is
+// watched.
 func processConfirms(hash string) {
 	if !core.Enabled() { return }
 	if !txwatches.Any() { return }

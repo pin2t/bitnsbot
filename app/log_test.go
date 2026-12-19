@@ -10,8 +10,8 @@ import "strings"
 import "testing"
 import "bitnsbot/logging"
 
-// The reader is named by Cloudflare's header, then by True-Client-IP, and only
-// without either by the connection — which behind the tunnel is localhost.
+// The address comes from CF-Connecting-IP, then True-Client-IP, then the
+// connection.
 func TestClientIP(t *testing.T) {
     var cases = []struct {
         cf, tci, remote, want string
@@ -32,9 +32,8 @@ func TestClientIP(t *testing.T) {
     }
 }
 
-// Every request is one INFO line once its handler returns, carrying the address,
-// the language and the time, and [cached] only when the handler said so. A
-// rejected request is logged as well.
+// Every request, a rejected one too, is one INFO line, with [cached] only on a
+// hit.
 func TestLogRequest(t *testing.T) {
     var buf bytes.Buffer
     log.SetOutput(&buf)
@@ -66,9 +65,7 @@ func TestLogRequest(t *testing.T) {
     if buf.Len() != 0 { t.Errorf("logged below INFO: %q", buf.String()) }
 }
 
-// The event streams flush through http.NewResponseController, which finds the
-// server's writer only through Unwrap — without it a stream behind Log could
-// not start.
+// A handler behind Log can still flush its response.
 func TestLogKeepsFlush(t *testing.T) {
     var flushErr error
     var h = Log("mini app", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

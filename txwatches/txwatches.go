@@ -1,11 +1,7 @@
-// Package txwatches holds the in-memory list of one-shot transaction-confirmation
-// watches. A confirmation is transient (it fires once, when the transaction is
-// mined), so nothing here is persisted — a restart simply forgets pending
-// confirmations, which is acceptable. Two kinds share the map, told apart by
-// addr: a direct /watch <txid> (addr "") and an address-derived follow-up
-// registered when a watched address's incoming tx is first seen (addr = that
-// address). The messaging itself lives in package main (it needs the bot and
-// btcd); this package only owns the state and the Confirms query.
+// Package txwatches holds the in-memory list of one-shot
+// transaction-confirmation watches. A watch is either direct, from /watch
+// <txid>, or derived from a watched address's transaction. Nothing is
+// persisted.
 package txwatches
 
 import "sync"
@@ -20,9 +16,8 @@ type watch struct {
     summary   Summary
 }
 
-// Summary carries what the mempool notification reported about a transaction, so
-// the confirmation message can restate it ("10 000 sats sent to …") without
-// refetching and re-deriving the transaction when the block arrives.
+// Summary is what the mempool notification reported about a transaction, for
+// the confirmation to restate.
 type Summary struct {
     Amount     int64    // satoshi — received, or for a spend what left for other addresses
     Recipients []string // where a spend went; empty for an incoming payment
@@ -32,20 +27,18 @@ type Summary struct {
 var mu sync.Mutex
 var pending = map[string][]watch{}
 
-// Add registers a direct transaction watch (/watch <txid>), watchedAt = now.
+// Add registers a direct transaction watch.
 func Add(txid, platform string, chatID int64, alias string) {
     addEntry(txid, watch{platform: platform, chatID: chatID, alias: alias, watchedAt: time.Now()})
 }
 
-// AddAddrConfirm registers a one-shot confirmation watch for a transaction just
-// seen paying a watched address, so the chat gets a second message — with how
-// long it took — once that transaction is mined. watchedAt is now (first-seen).
+// AddAddrConfirm registers a confirmation watch for a transaction just seen on
+// a watched address.
 func AddAddrConfirm(txid, platform string, chatID int64, addr, alias string, summary Summary) {
     addEntry(txid, watch{platform: platform, chatID: chatID, alias: alias, watchedAt: time.Now(), addr: addr, summary: summary})
 }
 
-// addEntry appends a watch, skipping an exact (chat, addr) duplicate so a
-// re-broadcast of the same transaction can't queue two confirmation messages.
+// addEntry appends a watch, skipping a duplicate.
 func addEntry(txid string, w watch) {
     mu.Lock()
     defer mu.Unlock()
@@ -55,8 +48,7 @@ func addEntry(txid string, w watch) {
     pending[txid] = append(pending[txid], w)
 }
 
-// Remove drops this chat's direct watches of txid (not the address-derived
-// confirmation watches, which RemoveAddrConfirms handles) and returns the count.
+// Remove drops this chat's direct watches of txid and returns the count.
 func Remove(txid, platform string, chatID int64) int {
     mu.Lock()
     defer mu.Unlock()
@@ -69,9 +61,7 @@ func Remove(txid, platform string, chatID int64) int {
     return removed
 }
 
-// RemoveAddrConfirms drops any pending confirmation watches this chat holds for
-// transactions on addr — called when the address itself is unwatched, so a
-// confirmation can't arrive after the user stopped watching it.
+// RemoveAddrConfirms drops the pending confirmations this chat holds for addr.
 func RemoveAddrConfirms(addr, platform string, chatID int64) {
     mu.Lock()
     defer mu.Unlock()
@@ -86,8 +76,7 @@ func RemoveAddrConfirms(addr, platform string, chatID int64) {
     }
 }
 
-// SetAlias renames this chat's direct watches of txid and returns the count, the
-// same entries Remove acts on.
+// SetAlias renames this chat's direct watches of txid and returns the count.
 func SetAlias(txid, platform string, chatID int64, alias string) int {
     mu.Lock()
     defer mu.Unlock()
@@ -101,9 +90,7 @@ func SetAlias(txid, platform string, chatID int64, alias string) int {
     return renamed
 }
 
-// SetAddrAlias renames the pending confirmations this chat holds for transactions
-// on addr, so a confirmation still in flight when the address is renamed arrives
-// under the new name rather than the old one. The pair to RemoveAddrConfirms.
+// SetAddrAlias renames the pending confirmations this chat holds for addr.
 func SetAddrAlias(addr, platform string, chatID int64, alias string) {
     mu.Lock()
     defer mu.Unlock()
@@ -114,14 +101,13 @@ func SetAddrAlias(addr, platform string, chatID int64, alias string) {
     }
 }
 
-// Entry is a direct transaction watch, for the /watches listing.
+// Entry is a direct transaction watch.
 type Entry struct {
     Txid  string
     Alias string
 }
 
-// For returns the direct transaction watches a chat holds (address-derived
-// confirmation watches are internal and not listed).
+// For returns the direct transaction watches a chat holds.
 func For(platform string, chatID int64) (res []Entry) {
     mu.Lock()
     defer mu.Unlock()
@@ -133,8 +119,7 @@ func For(platform string, chatID int64) (res []Entry) {
     return res
 }
 
-// Confirmed is a watch whose transaction appeared in a block — everything the
-// caller needs to compose the "confirmed" message.
+// Confirmed is a watch whose transaction appeared in a block.
 type Confirmed struct {
     Txid      string
     Platform  string
@@ -145,17 +130,14 @@ type Confirmed struct {
     Summary   Summary // what the mempool notification reported; zero for a direct watch
 }
 
-// Any reports whether anything is being watched — a cheap early-out so an idle
-// bot does no block fetch.
+// Any reports whether anything is being watched.
 func Any() bool {
     mu.Lock()
     defer mu.Unlock()
     return len(pending) > 0
 }
 
-// Confirms removes and returns every watch whose txid is in txids (the txids of a
-// newly connected block), so the caller can message each and they never fire
-// twice.
+// Confirms removes and returns every watch whose txid is in txids.
 func Confirms(txids []string) (res []Confirmed) {
     mu.Lock()
     defer mu.Unlock()
@@ -170,7 +152,7 @@ func Confirms(txids []string) (res []Confirmed) {
     return res
 }
 
-// Reset clears all watches (used by shutdown and test setup).
+// Reset clears all watches.
 func Reset() {
     mu.Lock()
     defer mu.Unlock()

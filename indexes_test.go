@@ -11,14 +11,8 @@ import "bitnsbot/addrbal"
 import "bitnsbot/core/coretest"
 import "bitnsbot/addrindex"
 
-// One tip fetch, then each index to that tip, in order: the block cache, the
-// miner statistics, the address index, the per-address statistics, the address
-// balances. The fake node records every call, so the test pins the order by the
-// sequence it sees: the single getblockcount first, the block cache's
-// verbosity-2 getblocks all before the address index's verbosity-3 ones. The
-// miner statistics have no pool definitions to attribute and addrstat no
-// addresses to follow, so those two steps fetch nothing; addrbal stops six
-// below the tip, which is below genesis here.
+// updateIndexes reads the tip once and then updates each index to it, in
+// order.
 func TestUpdateIndexesRunsInOrder(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "indexes.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)

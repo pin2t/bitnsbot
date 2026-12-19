@@ -8,8 +8,8 @@ import "bitnsbot/app"
 import "bitnsbot/btcnodes"
 import "bitnsbot/core/coretest"
 
-// fakeChain points core at a node answering the three calls the Blockchain card
-// makes, counting each so a test can assert which ones a refresh actually issued.
+// fakeChain points core at a node answering the Blockchain card's calls, and
+// counts each.
 func fakeChain(t *testing.T, height int64) func(string) int {
     var mu sync.Mutex
     var calls = map[string]int{}
@@ -33,9 +33,8 @@ func fakeChain(t *testing.T, height int64) func(string) int {
     return func(m string) int { mu.Lock(); defer mu.Unlock(); return calls[m] }
 }
 
-// fakeBtcnodes points the refresh at a local server answering the btcnodes.io
-// count endpoint with the given status and body, restoring the real URL after.
-// It returns a hit counter so a test can assert whether a fetch happened.
+// fakeBtcnodes points the refresh at a local server giving one answer, and
+// returns a hit counter.
 func fakeBtcnodes(t *testing.T, status int, body string) func() int {
     var mu sync.Mutex
     var hits int
@@ -53,9 +52,7 @@ func fakeBtcnodes(t *testing.T, status int, body string) func() int {
     return func() int { mu.Lock(); defer mu.Unlock(); return hits }
 }
 
-// A block must not trigger the peer scan: getnodeaddresses returns tens of
-// thousands of entries and several megabytes, and the count barely moves
-// between blocks. The ticker owns it.
+// A refresh for a new block does not call getnodeaddresses.
 func TestBlockRefreshSkipsNodeScan(t *testing.T) {
     var count = fakeChain(t, 963400)
     networkMu.Lock()
@@ -81,9 +78,8 @@ func TestBlockRefreshSkipsNodeScan(t *testing.T) {
     }
 }
 
-// The ticker prefers btcnodes.io's crawl over the node's own address manager:
-// when the API answers, the count comes from it and the expensive
-// getnodeaddresses scan is skipped entirely.
+// The ticker's refresh takes the node count from btcnodes.io and skips
+// getnodeaddresses.
 func TestTickerRefreshUsesBtcnodes(t *testing.T) {
     btcnodes.Reset()
     var count = fakeChain(t, 963400)
@@ -103,7 +99,8 @@ func TestTickerRefreshUsesBtcnodes(t *testing.T) {
     }
 }
 
-// With no cached count at all and the API failing, the scan is the fallback.
+// Without a count from btcnodes.io the ticker's refresh falls back to
+// getnodeaddresses.
 func TestTickerRefreshFallsBackToNodeScan(t *testing.T) {
     btcnodes.Reset()
     var count = fakeChain(t, 963400)
@@ -123,8 +120,7 @@ func TestTickerRefreshFallsBackToNodeScan(t *testing.T) {
     }
 }
 
-// With no previous count and no scan, the field must not read "0" — that would
-// claim the network has no peers.
+// With no node count known the field does not read "0".
 func TestBlockRefreshNeverReportsZeroNodes(t *testing.T) {
     fakeChain(t, 963400)
     networkMu.Lock()

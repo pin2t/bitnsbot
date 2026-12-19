@@ -17,33 +17,17 @@ import "bitnsbot/chats"
 import "bitnsbot/telegram"
 import "bitnsbot/watches"
 
-// useTelegram points the telegram package at a fake Bot API at url, which is
-// where every reply the test provokes is then sent.
+// useTelegram points the telegram package at a fake Bot API at url.
 func useTelegram(t *testing.T, url string) {
     t.Helper()
     if err := telegram.Start(telegram.Options{Token: "TESTTOKEN", APIBaseURL: url}); err != nil { t.Fatal(err) }
 }
 
-// infoBlockHash is a real mainnet block hash: 64 hex characters, exactly the
-// same shape as a txid.
+// infoBlockHash is a real mainnet block hash, which has the shape of a txid.
 const infoBlockHash = "00000000000000000000524afad3a4cc1e4e190e1272de721de6cdb4e889f6aa"
 
-// a real node errors on a hash it doesn't have — which is exactly
-// what lets /info tell a 64-hex block hash from a 64-hex txid
-//
-// the input's prevout (value 1.5015 → fee 0.0015)
-//
-// received 1.0 BTC on 2015-01-01
-//
-// spent 1.0 on 2016-01-01: 0.9 to dest + 0.0999 change back, fee 0.0001
-//
-// a block hash is the same 64-hex shape as a txid, and must produce exactly
-// the message its height produces — not "couldn't find transaction"
-//
-// The history behind these stats now comes from the bot's own address index
-// rather than btcd's searchrawtransactions. With nothing indexed the reply
-// must say so plainly instead of reporting an empty history as fact —
-// addressStats itself is covered by TestAddressStats.
+// /info answers for a transaction, a block by height and by hash, and an
+// address.
 func TestInfoFlow(t *testing.T) {
     var sent []string
     var lastMode string
@@ -251,11 +235,8 @@ func TestInfoFlow(t *testing.T) {
     }
 }
 
-// an alias as the second parameter (one message)
-//
-// and through the bare-/watch follow-up — target and alias in the same message
-//
-// /watches lists the alias next to the id
+// /watch takes an address and an alias, in one message or after a bare
+// command, and /watches lists them.
 func TestWatchFlow(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -311,20 +292,8 @@ func TestWatchFlow(t *testing.T) {
     }
 }
 
-// not configured → fixed message
-//
-// configured: the estimate is now projected from the mempool itself rather
-// than asked of estimatesmartfee, so the fake serves a mempool. 8000
-// transactions of 1000 weight fill two blocks; rates ascend so block 0 holds
-// the dear half and its median lands near 6000 sat/vB.
-//
-// Populate cachedFees the same way startMempoolFees does, since fees() now
-// reads from the cache instead of calling Core on every request.
-//
-// the dear half of the mempool is in block 0, so the fastest tier must be far
-// above the 1 sat/vB floor — a plain floor would mean the projection did nothing
-//
-// Reset to not leak into TestFeesUnavailable.
+// /fees answers from the cached projection, and says so when no node is
+// configured.
 func TestFeesFlow(t *testing.T) {
     var sent []string
     var lastMode string
@@ -421,11 +390,7 @@ func TestFeesUnavailable(t *testing.T) {
     }
 }
 
-// exactly 3 shown in full
-//
-// >3 → first 3 + ...
-//
-// shortened
+// compactAddrs shows at most three addresses, shortened.
 func TestCompactAddrs(t *testing.T) {
     if got := compactAddrs(nil); got != "none" {
         t.Fatalf("empty = %q", got)
@@ -441,17 +406,7 @@ func TestCompactAddrs(t *testing.T) {
     }
 }
 
-// → "6.7 k" txs, "3.5 M"
-//
-// Core nests the fee under fees.base; btcd used a flat "fee"
-//
-// fees sum 0.0003 = 30000 sats
-//
-// amounts sum 3.5 = 350000000 sats
-//
-// set cached totals so /mempool can read them (background goroutine not running)
-//
-// when no cached summary is available the totals are absent
+// /mempool shows the count and size, and the totals once they are cached.
 func TestMempoolFlow(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -513,8 +468,7 @@ func TestMempoolFlow(t *testing.T) {
     }
 }
 
-// The flow rate the arrivals make renders in the /mempool reply: 150 arrivals
-// in the last minute and 120 in the one before are 2.5 tx/sec, up 0.5.
+// /mempool shows the flow rate and its change.
 func TestMempoolFlowRate(t *testing.T) {
     mp.Reset()
     t.Cleanup(mp.Reset)
@@ -548,11 +502,7 @@ func TestMempoolFlowRate(t *testing.T) {
     }
 }
 
-// English (default) — no language recorded
-//
-// Russian
-//
-// Spanish
+// Replies follow the chat's recorded language.
 func TestI18nSetLanguage(t *testing.T) {
 	t.Cleanup(func() { chats.Init(nil) })
 	var sent []string
@@ -597,10 +547,7 @@ func TestI18nSetLanguage(t *testing.T) {
 	}
 }
 
-// Simulate a Telegram user with language_code "ru" — the message handler
-// should record the language automatically.
-//
-// Same chat, different language in a later message — should switch.
+// A message's language is recorded, and a later one replaces it.
 func TestI18nAutoDetect(t *testing.T) {
 	t.Cleanup(func() { chats.Init(nil) })
 	var sent []string
@@ -650,8 +597,7 @@ func TestPeriodText(t *testing.T) {
     }
 }
 
-// a processed window of blocks 0..9 with three attributed pools; LastWork
-// 6e23 is a ~10 GW network, so a 60% share draws ~6 GW
+// /miners lists the pools by blocks, with their rewards, fees and consumption.
 func TestMinersFlow(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -707,9 +653,8 @@ func TestMinersFlow(t *testing.T) {
     }
 }
 
-// Every update is recorded in the chats table: the first one whole, the language
-// it reported, and the count. A bare /info is the chat's state there, so the
-// argument still reaches /info after a restart, in the chat's language.
+// Every update is recorded in the chats table, and a pending /info survives a
+// restart.
 func TestChatsRecordMessages(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -743,9 +688,7 @@ func TestChatsRecordMessages(t *testing.T) {
     }
 }
 
-// A bare /info waits ten minutes for its argument. A message after that is not
-// looked up — the state is dropped, and the text is plain text with nothing
-// pending, which gets no reply.
+// A bare /info waits ten minutes for its argument.
 func TestInfoArgumentExpires(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -769,10 +712,8 @@ func TestInfoArgumentExpires(t *testing.T) {
     if c, _, _ := chats.Get("tg", 6); c.State != "" { t.Fatalf("expired state left %q", c.State) }
 }
 
-// /watch and /unwatch wait for their argument in the chats table the way /info
-// does: a chat holds one state, so a bare /watch after a bare /info is what the
-// next message answers, and a state older than ten minutes is dropped unanswered
-// rather than read as an address to watch.
+// Bare /watch and /unwatch wait ten minutes for their argument, and a later
+// bare command replaces an earlier one.
 func TestWatchArgumentExpires(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -806,9 +747,7 @@ func TestWatchArgumentExpires(t *testing.T) {
     if n, _ := watches.Count("tg", 6); n != 1 { t.Fatalf("an expired /unwatch removed the watch: %d left", n) }
 }
 
-// An address watch keeps the update it was made by: the /watch message when the
-// address came with it, the follow-up when a bare /watch asked for it. Watching
-// the address again only renames it.
+// A watch keeps the update it was made by, and watching again only renames it.
 func TestWatchKeepsItsCreateMsg(t *testing.T) {
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})

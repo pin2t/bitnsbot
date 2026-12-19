@@ -9,20 +9,14 @@ import "path/filepath"
 import "sort"
 import "bitnsbot/core"
 
-// magic is what precedes every block in a blk file — mainnet's network magic,
-// which is also how the reader tells a real record from the zero padding Core
-// leaves at the end of a preallocated file.
+// magic is mainnet's network magic, which precedes every block in a blk file.
 var magic = []byte{0xf9, 0xbe, 0xb4, 0xd9}
 
-// maxBlock bounds a record's declared size, so a corrupt length cannot make the
-// reader allocate wildly. Consensus caps a block at 4M weight units, which no
-// serialization exceeds by much.
+// maxBlock bounds a record's declared size.
 const maxBlock = 8 << 20
 
-// blockFiles lists the blk*.dat files in a Core blocks directory, in the order
-// their numbers run. Blocks are not in height order inside them and a stale
-// block may sit alongside the chain — neither matters here, since this pass only
-// needs to see every script the chain has ever paid to, in any order.
+// blockFiles lists the blk*.dat files in a Core blocks directory, in number
+// order. The blocks in them are not in height order.
 func blockFiles(dir string) ([]string, error) {
     var names, err = filepath.Glob(filepath.Join(dir, "blk*.dat"))
     if err != nil { return nil, err }
@@ -33,10 +27,8 @@ func blockFiles(dir string) ([]string, error) {
     return names, nil
 }
 
-// xorKey reads the obfuscation key Core writes beside its block files. Since
-// v28 the contents of blk and rev files are XORed with this repeating key, so
-// without it every record reads as garbage. An absent file means an older node
-// that wrote them in the clear, which an all-zero key expresses.
+// xorKey reads the obfuscation key beside the block files, all zeros when
+// there is none.
 func xorKey(dir string) ([]byte, error) {
     var key, err = os.ReadFile(filepath.Join(dir, "xor.dat"))
     if os.IsNotExist(err) { return make([]byte, 8), nil }
@@ -45,8 +37,7 @@ func xorKey(dir string) ([]byte, error) {
     return key, nil
 }
 
-// blockReader walks one blk file, handing back each block in turn. The key is
-// applied by absolute file offset, which is how Core obfuscates: byte i of the
+// blockReader walks one blk file, returning each block in turn. Byte i of the
 // file is XORed with key[i % len(key)].
 type blockReader struct {
     r      *bufio.Reader
@@ -64,7 +55,7 @@ func openBlockFile(name string, key []byte) (*blockReader, error) {
 
 func (b *blockReader) Close() error { return b.f.Close() }
 
-// read fills p from the file and undoes the obfuscation over it.
+// read fills p from the file and undoes the obfuscation.
 func (b *blockReader) read(p []byte) error {
     if _, err := io.ReadFull(b.r, p); err != nil { return err }
     if len(b.key) > 0 {
@@ -77,14 +68,7 @@ func (b *blockReader) read(p []byte) error {
 }
 
 // next returns the next block's bytes, or nil at the end of the written data.
-// The slice is reused between calls, so a caller that keeps anything from it
-// must copy first — the scan only reads scripts out of it, so it does not.
-//
-// Core preallocates each file, so the written records are followed by zeros;
-// anything that is not the magic means this file is done.
-//
-// a half-written record at the end of the newest file is not an error,
-// it is simply where the chain currently stops
+// The slice is reused between calls.
 func (b *blockReader) next() ([]byte, error) {
     var header = make([]byte, 8)
     var err = b.read(header)
@@ -104,19 +88,8 @@ func (b *blockReader) next() ([]byte, error) {
     return b.buf, nil
 }
 
-// parseBlockOutputs reads a serialized block (80-byte header, then the
-// transaction count, then each transaction) and returns each transaction's
-// outputs — script and amount — indexed by the transaction's position in the
-// block. It skips everything else — inputs, witness data, locktime — since a
-// serialized block carries no prevouts to read a spend from. The transaction
-// boundaries are kept because actbuild counts transactions, not outputs: an
-// address paid twice by one transaction was involved in one transaction.
-//
-// It lives here rather than in the addrindex package because these files are the
-// one place a block is binary. Everything else reads blocks over RPC, already
-// decoded into an core.Block.
-//
-// block header
+// parseBlockOutputs reads a serialized block and returns each transaction's
+// outputs, in block order. Everything else is skipped.
 func parseBlockOutputs(raw []byte) ([][]core.Payment, bool) {
     var r = &reader{buf: raw}
     r.skip(80)
@@ -132,15 +105,8 @@ func parseBlockOutputs(raw []byte) ([][]core.Payment, bool) {
     return result, true
 }
 
-// version
-//
-// segwit marker; the real input count follows the flag byte
-//
-// prevout hash + index
-//
-// sequence
-//
-// locktime
+// skipTxKeepOutputs reads one transaction, segwit or not, and returns its
+// outputs.
 func skipTxKeepOutputs(r *reader) ([]core.Payment, bool) {
     r.skip(4)
     var inCount, ok = r.varInt()
@@ -186,10 +152,7 @@ func skipTxKeepOutputs(r *reader) ([]core.Payment, bool) {
     return scripts, true
 }
 
-// reader and its varInt are a block-scale copy of the primitives the bot's
-// zmq.go uses for a single mempool transaction. The two are separate programs
-// reading different things — inputs and outputs for live matching there, outputs
-// only here — so they are not shared.
+// reader reads a serialized block's primitive fields.
 type reader struct {
     buf []byte
     pos int
@@ -208,8 +171,7 @@ func (r *reader) bytes(n int) ([]byte, bool) {
     return out, true
 }
 
-// value reads an output's amount, the 8-byte little-endian satoshi field every
-// TxOut carries in front of its script.
+// value reads an output's 8-byte little-endian satoshi amount.
 func (r *reader) value() (int64, bool) {
     var b, ok = r.bytes(8)
     if !ok { return 0, false }

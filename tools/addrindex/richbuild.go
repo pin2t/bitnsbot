@@ -8,25 +8,10 @@ import "bitnsbot/addrindex"
 import "bitnsbot/core"
 import "bitnsbot/logging"
 
-// richbuild adds up what every address on the chain currently holds and writes
-// it to SQLite, by reading each block and the prevouts its inputs spend: an
-// output pays its script, spending one takes the same amount back out, and
-// nothing else moves value. Summed from genesis to the tip that is the UTXO set
-// aggregated by address, which is what the rich table holds.
-//
-// The scan reads each block the way the address index is built from it — one
-// getblock at verbosity 3, whose prevouts are the only place a spend's script
-// and amount are written down.
-//
-// Nothing chain-sized is held in memory. Movements go to sharded files as they
-// are read, each shard is summed on its own afterwards, and only the surviving
-// balances — tens of millions of rows rather than billions of movements — are
-// written to the database. See shards.go for why not SQLite the whole way, and
-// richdb.go for what the database ends up holding.
-//
-// A run that carries on from a stored height starts with what that height
-// left: every balance goes back in as one movement, so the shards hold the
-// whole history's total and not just this run's part of it.
+// richbuild adds up what every address on the chain holds and writes it to the
+// rich table. Each block's outputs and spent prevouts go as movements to
+// sharded files, each shard is summed on its own, and the balances left are
+// stored. A later run carries on from the stored height.
 func richbuild(opt *options) error {
     if opt.db == "" {
         return fmt.Errorf("richbuild writes SQLite: name the database with -db")
@@ -85,14 +70,11 @@ func richbuild(opt *options) error {
     return report(store, opt, tip, started)
 }
 
-// shardBufferKB is the write buffer each shard file gets. The movements arrive
-// interleaved, so this is what turns a few hundred bytes written to one of a
-// hundred places into one sequential write per shard — at the cost of holding
-// shards x this much memory, which is why it is small.
+// shardBufferKB is the write buffer of each shard file.
 const shardBufferKB = 512
 
-// scan walks the blocks, turning each into the balance movements it makes and
-// buffering them until there are enough to be worth writing out.
+// scan walks the blocks, buffering their balance movements and writing them to
+// the shards when the buffer is full.
 func scan(ctx context.Context, sh *shards, opt *options,
     chain string, from, tip int, total int64, started time.Time) (string, error) {
     var buf = make(map[string]int64, opt.batch)
@@ -117,12 +99,8 @@ func scan(ctx context.Context, sh *shards, opt *options,
     return last, flush(sh, buf)
 }
 
-// reading reports how fast the chain is coming in and how much of it is left. It
-// counts transactions rather than blocks, against the node's count for the whole
-// chain: a block from 2011 holds a transaction or two where one from this year
-// holds thousands, so a share of the block count would promise the tip in
-// minutes for most of a run that takes hours. A transaction is also roughly what
-// each block costs to read, the node writing its every input and output as JSON.
+// reading renders the progress line. Progress is counted in transactions,
+// against the node's total for the chain.
 func reading(started time.Time, read, total int64) string {
     var elapsed = time.Since(started)
     if elapsed <= 0 || read <= 0 { return "" }
@@ -134,11 +112,8 @@ func reading(started time.Time, read, total int64) string {
     return out
 }
 
-// flush writes the buffered movements to their shards and empties the buffer. A
-// script whose movements cancel out while it is buffered — an address funded and
-// emptied again before the buffer filled, which is most of what a change address
-// ever does — is dropped rather than written: adding nothing to a balance is
-// nothing, and there is a great deal of it.
+// flush writes the buffered movements to their shards and empties the buffer.
+// A movement that nets to zero is dropped.
 func flush(sh *shards, buf map[string]int64) error {
     for script, sat := range buf {
         if sat == 0 { continue }
@@ -148,17 +123,9 @@ func flush(sh *shards, buf map[string]int64) error {
     return nil
 }
 
-// voided undoes the three outputs the chain carries that Core's UTXO set never
-// held, all three confirmed against a live mainnet node rather than taken from
-// documentation. The genesis coinbase is not in that set at all — Core
-// never writes it there, and gettxout reports nothing for it. And BIP-30: the
-// coinbase transactions of blocks 91722 and 91812 were mined again, byte for
-// byte, in 91880 and 91842; the second copy overwrote the first, so 50 BTC of
-// each pair belongs to nobody. All three are the same rule — outputs that never
-// entered the set — so all three are undone the same way.
-//
-// Only mainnet has them, which is why the chain the node reports is checked
-// first: on regtest or testnet these heights are ordinary blocks.
+// voided takes back the three mainnet outputs that are not in Core's UTXO set:
+// the genesis coinbase, and the coinbases of blocks 91722 and 91812, which
+// were overwritten by duplicates (BIP-30).
 func voided(chain string, height int, blk core.Block) []core.Payment {
     if chain != "main" { return nil }
     if height != 0 && height != 91722 && height != 91812 { return nil }
@@ -173,13 +140,7 @@ type fetched struct {
     err    error
 }
 
-// stream hands the blocks over in height order while fetching several of them at
-// once. Each block is two RPC calls against a node on the same machine, so a
-// sequential scan spends most of its time waiting: measured against this repo's
-// own node when the blocks came over REST, four fetches at a time took recent
-// blocks from 71 to 116 a second and 120 to 197 MB/s. Order still matters — a
-// balance is a running total — so each height gets its own one-slot channel and
-// the results are read in the order the heights were queued.
+// stream fetches several blocks at once and hands them over in height order.
 func stream(ctx context.Context, from, to, workers int) <-chan fetched {
     if workers < 1 { workers = 1 }
     var queue = make(chan chan fetched, workers)
@@ -213,12 +174,7 @@ func stream(ctx context.Context, from, to, workers int) <-chan fetched {
     return out
 }
 
-// fetchBlock reads one block, trying again if the node does not answer. A run
-// over the whole chain is hours and a million requests long, and abandoning all
-// of it because the node was busy for a moment would mean starting the scan
-// again from the last stored height. Only the last error is reported, since a
-// height that fails three times is failing for one reason. Its warning names no
-// command, since ababuild reads the chain through this too.
+// fetchBlock reads one block, trying three times.
 func fetchBlock(ctx context.Context, height int) (core.Block, error) {
     var blk core.Block
     var err error
@@ -240,13 +196,8 @@ func fetchBlock(ctx context.Context, height int) (core.Block, error) {
 const fetchAttempts = 3
 const fetchBackoff = 2 * time.Second
 
-// aggregate adds each shard up on its own and writes what survives. Only one
-// shard's scripts are in memory at a time, so this is where -shards decides the
-// run's peak memory: more shards, less of the chain in each.
-//
-// A balance cannot go below zero on a chain that only ever spends
-// outputs that exist, so one that does means this run's own
-// arithmetic is wrong somewhere — say so rather than write it.
+// aggregate sums each shard on its own and stores the balances left. A
+// negative balance is an error.
 func aggregate(store *richStore, sh *shards, opt *options, tip int, hash string) error {
     var st, err = store.newState()
     if err != nil { return err }
@@ -289,11 +240,8 @@ func aggregate(store *richStore, sh *shards, opt *options, tip int, hash string)
     return st.commit(tip, hash)
 }
 
-// sameChain refuses to carry stored balances forward onto a chain they were not
-// summed on. A run ends at whatever block was the tip, and a tip can be reorged
-// away minutes later — after which resuming from the stored height would keep
-// counting coins from a block the node no longer has, quietly and for good.
-// State written before this check kept no hash, and is simply not checked.
+// sameChain checks that the block the stored balances end at is still on the
+// node's chain. State without a stored hash is not checked.
 func sameChain(ctx context.Context, stored string, at int) error {
     if stored == "" { return nil }
     var now, err = core.GetBlockHash(ctx, int64(at))
@@ -305,10 +253,8 @@ func sameChain(ctx context.Context, stored string, at int) error {
         "that block was reorged away, so delete %s and build it again", at, now, stored, "the database")
 }
 
-// atTip is the run that has nothing to scan. It still rebuilds rich when that
-// table is behind the balances it comes from — which is how a run interrupted
-// after the state was committed finishes the job rather than starting over — or
-// when it was built with a different -min.
+// atTip is the run that has nothing to scan. It rebuilds rich when it is
+// behind the balances or was built with a different -min.
 func atTip(store *richStore, opt *options, at, tip int) error {
     var richAt, ok, err = store.height("rich")
     if err != nil { return err }
@@ -322,7 +268,7 @@ func atTip(store *richStore, opt *options, at, tip int) error {
     return report(store, opt, at, time.Now())
 }
 
-// report rebuilds rich out of the stored balances and prints what the run left.
+// report rebuilds rich from the stored balances and prints a summary.
 func report(store *richStore, opt *options, height int, started time.Time) error {
     var built = time.Now()
     var rows, err = store.materialize(int64(opt.min), height)
@@ -335,13 +281,8 @@ func report(store *richStore, opt *options, height int, started time.Time) error
     return nil
 }
 
-// chainFacts asks the node what it is before the scan starts: which chain, since
-// the fixups above are mainnet's, and how many transactions it holds, which is
-// what the progress line measures against. A node that will not say its chain is
-// treated as mainnet — that is what a build against 127.0.0.1:8332 nearly always
-// is, and the alternative, quietly skipping the fixups, would be wrong in the
-// direction nobody would notice. One that will not count its transactions just
-// leaves the estimate off.
+// chainFacts asks the node which chain it is on and how many transactions it
+// holds. No answer reads as mainnet, and as an unknown count.
 func chainFacts(ctx context.Context) (string, int64) {
     var info struct {
         Chain string `json:"chain"`

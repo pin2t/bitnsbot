@@ -9,12 +9,8 @@ import "bitnsbot/app"
 import "bitnsbot/core/coretest"
 import "bitnsbot/mp"
 
-// The zmq fixtures are named after their txids, so the local hash has to land
-// on the name Core gave each — a segwit spend, a three-output send and a
-// coinbase — and the outputs' total on what they pay. The virtual sizes are a
-// one-input two-output and a one-input three-output P2WPKH spend's familiar 141
-// and 172 vB, and the coinbase's 132 non-witness bytes and 36 of witness,
-// weighing 564.
+// The txid, amount and virtual size of a raw transaction match what Core
+// reports.
 func TestParseTxTxidAndAmount(t *testing.T) {
     var cases = []struct {
         prefix   string
@@ -49,8 +45,7 @@ func TestParseTxTxidAndAmount(t *testing.T) {
     }
 }
 
-// legacyTx is a one-input, one-output pre-segwit transaction whose outputs pay
-// sat and whose input spends a distinct outpoint per n, so each has its own txid.
+// legacyTx is a pre-segwit transaction paying sat, with a distinct txid per n.
 func legacyTx(n int, sat int64) []byte {
     var b strings.Builder
     b.WriteString("01000000" + "01")
@@ -98,7 +93,7 @@ func TestMempoolListRecordsArrivals(t *testing.T) {
     }
 }
 
-// A page that fell further behind than the list keeps is handed the whole list.
+// A page that is too far behind gets the whole list.
 func TestMempoolOverflowIsTheWholeList(t *testing.T) {
     mp.Reset()
     t.Cleanup(mp.Reset)
@@ -109,8 +104,7 @@ func TestMempoolOverflowIsTheWholeList(t *testing.T) {
     }
 }
 
-// The page's fields are read from memory: the counts the node last reported,
-// and the flow rate the arrivals make.
+// The page's fields come from memory.
 func TestMempoolFields(t *testing.T) {
     mp.Reset()
     t.Cleanup(mp.Reset)
@@ -140,10 +134,8 @@ func fieldMap(rows []app.Field) map[string]string {
     return got
 }
 
-// Every rawtx frame moves the counts and the total — up for an arrival, down
-// for a transaction a block mined, not at all for its coinbase — and a prepend
-// carries them to the open page. Asking the node replaces the counts outright,
-// and the total is only shown once it has been summed.
+// The counts and the total follow the rawtx frames, and the node's figures
+// replace them.
 func TestMempoolCountsFollowRawtx(t *testing.T) {
     mp.Reset()
     t.Cleanup(mp.Reset)

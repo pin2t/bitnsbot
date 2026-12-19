@@ -18,8 +18,7 @@ import "strings"
 import "testing"
 import "time"
 
-// freeAddr is a loopback address with a port nothing is bound to, so two
-// servers can be asked to share it — port 0 shares nothing.
+// freeAddr is a loopback address with a free port.
 func freeAddr(t *testing.T) string {
     t.Helper()
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -29,8 +28,7 @@ func freeAddr(t *testing.T) string {
     return addr
 }
 
-// says is a handler answering with its own text, so a response tells which
-// server it came from.
+// says is a handler answering with its own text.
 func says(text string) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, text) })
 }
@@ -44,8 +42,8 @@ func serve(t *testing.T, opt Options, h http.Handler) *Server {
     return s
 }
 
-// get asks addr for / with the Host header host, over client, and returns the
-// status and the body.
+// get asks addr for / with the given Host header and returns the status and
+// body.
 func get(t *testing.T, client *http.Client, scheme, addr, host string) (int, string) {
     t.Helper()
     var req, err = http.NewRequest(http.MethodGet, scheme+"://"+addr+"/", nil)
@@ -58,8 +56,7 @@ func get(t *testing.T, client *http.Client, scheme, addr, host string) (int, str
     return resp.StatusCode, string(body)
 }
 
-// writeCert writes a self-signed certificate for name, and its key, into dir,
-// returning their paths and the certificate for a client to trust.
+// writeCert writes a self-signed certificate for name and its key into dir.
 func writeCert(t *testing.T, dir, name string) (string, string, *x509.Certificate) {
     t.Helper()
     var key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -81,8 +78,7 @@ func writeCert(t *testing.T, dir, name string) (string, string, *x509.Certificat
     return certPath, keyPath, parsed
 }
 
-// tlsClient trusts certs and dials addr whatever the URL names, so a URL's
-// host is both the SNI and the Host header, the way a real client's is.
+// tlsClient trusts certs and dials addr whatever host the URL names.
 func tlsClient(addr string, certs ...*x509.Certificate) *http.Client {
     var pool = x509.NewCertPool()
     for _, c := range certs {
@@ -95,8 +91,7 @@ func tlsClient(addr string, certs ...*x509.Certificate) *http.Client {
     }}
 }
 
-// A server alone on its address with no host answers every host — the
-// existing plain-HTTP setup, a tunnel or proxy in front.
+// A server alone on its address with no host answers every host.
 func TestServeAloneAnswersEveryHost(t *testing.T) {
     var s = serve(t, Options{Name: "app", Listen: "127.0.0.1:0"}, says("app"))
     for _, host := range []string{"localhost", "example.org", s.Addr()} {
@@ -104,15 +99,15 @@ func TestServeAloneAnswersEveryHost(t *testing.T) {
     }
 }
 
-// http:// is the plain address, written out.
+// An http:// address is plain HTTP.
 func TestServeHTTPScheme(t *testing.T) {
     var addr = freeAddr(t)
     serve(t, Options{Name: "app", Listen: "http://" + addr}, says("app"))
     if code, body := get(t, http.DefaultClient, "http", addr, "x"); code != 200 || body != "app" { t.Errorf("%d %q", code, body) }
 }
 
-// Two servers on one address are told apart by host, the Host header's port
-// and case aside, and a host neither answers is misdirected.
+// Two servers on one address are told apart by host, and an unknown host gets
+// 421.
 func TestServeRoutesByHost(t *testing.T) {
     var addr = freeAddr(t)
     serve(t, Options{Name: "webhook", Listen: addr, Host: "hook.example.org"}, says("webhook"))
@@ -124,8 +119,7 @@ func TestServeRoutesByHost(t *testing.T) {
     if code, _ := get(t, http.DefaultClient, "http", addr, "other.example.org"); code != http.StatusMisdirectedRequest { t.Errorf("unknown host: %d", code) }
 }
 
-// Sharing an address needs a host on every server, a different one each, and
-// the same scheme; each refusal leaves the first server serving.
+// Sharing an address needs a different host each and the same scheme.
 func TestServeRefusesAmbiguousSharing(t *testing.T) {
     var addr = freeAddr(t)
     serve(t, Options{Name: "webhook", Listen: addr, Host: "hook.example.org"}, says("webhook"))
@@ -147,8 +141,7 @@ func TestServeRefusesAmbiguousSharing(t *testing.T) {
     if code, body := get(t, http.DefaultClient, "http", addr, "hook.example.org"); code != 200 || body != "webhook" { t.Errorf("first server: %d %q", code, body) }
 }
 
-// The options are checked on their own: https:// needs a certificate and
-// key, plain HTTP takes none, and only http:// and https:// are addresses.
+// The options of each server are checked on their own.
 func TestCheck(t *testing.T) {
     var bad = []Options{
         {Name: "a", Listen: "https://127.0.0.1:443"},
@@ -174,9 +167,8 @@ func TestCheck(t *testing.T) {
     if err := Check(good[2], good[2]); err == nil { t.Error("two servers answered one host") }
 }
 
-// Over https:// each server on an address serves its own certificate, chosen
-// by the name the client asks for, and its own handler; a name no server
-// answers gets no handshake.
+// Each server on an address serves its own certificate by name, and an unknown
+// name gets no handshake.
 func TestServeTLSPicksCertificateByName(t *testing.T) {
     var addr = freeAddr(t)
     var dir = t.TempDir()
@@ -198,8 +190,7 @@ func TestServeTLSPicksCertificateByName(t *testing.T) {
     }
 }
 
-// A lone https:// server with no host serves its certificate whatever name
-// is asked, or none.
+// A lone https:// server serves its certificate whatever the name.
 func TestServeTLSAlone(t *testing.T) {
     var dir = t.TempDir()
     var certPath, keyPath, parsed = writeCert(t, dir, "bot.example.org")
@@ -210,7 +201,7 @@ func TestServeTLSAlone(t *testing.T) {
     conn.Close()
 }
 
-// A certificate that will not read fails Serve, before anything is bound.
+// A certificate that will not read fails Serve.
 func TestServeTLSBadCertificate(t *testing.T) {
     var dir = t.TempDir()
     var bad = filepath.Join(dir, "bad.pem")
@@ -221,8 +212,8 @@ func TestServeTLSBadCertificate(t *testing.T) {
     serve(t, Options{Name: "app", Listen: addr}, says("app"))
 }
 
-// A renewal written over the files is served from the next handshake, with
-// no restart; one that will not read keeps the certificate already served.
+// A renewed certificate is served from the next handshake, and a broken one is
+// ignored.
 func TestServeTLSReloadsRenewedCertificate(t *testing.T) {
     var dir = t.TempDir()
     var certPath, keyPath, first = writeCert(t, dir, "bot.example.org")
@@ -251,8 +242,8 @@ func TestServeTLSReloadsRenewedCertificate(t *testing.T) {
     if !served().Equal(second) { t.Fatal("a broken renewal replaced the certificate") }
 }
 
-// Shutting one server down leaves the others on its address serving; the last
-// closes the address, which can then be bound again.
+// Shutting one server down leaves the others serving, and the last closes the
+// address.
 func TestShutdownSharedAddress(t *testing.T) {
     var addr = freeAddr(t)
     var hook, err = Serve(Options{Name: "webhook", Listen: addr, Host: "hook.example.org"}, says("webhook"))
@@ -268,9 +259,7 @@ func TestShutdownSharedAddress(t *testing.T) {
     serve(t, Options{Name: "again", Listen: addr}, says("again"))
 }
 
-// Shutdown runs OnShutdown before it waits, then waits for the request in
-// flight — which here only ends once OnShutdown has run, the way an event
-// stream does.
+// Shutdown runs OnShutdown and then waits for the requests in flight.
 func TestShutdownRunsHookThenDrains(t *testing.T) {
     var closing = make(chan struct{})
     var started = make(chan struct{})

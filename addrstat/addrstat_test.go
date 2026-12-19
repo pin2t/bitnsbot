@@ -18,8 +18,7 @@ import "bitnsbot/core/coretest"
 import "bitnsbot/cursors"
 import "bitnsbot/signals"
 
-// Two addresses the tests follow and one they do not, each built from a real
-// script so the address and the script meet on the key the scan matches by.
+// The scripts and addresses the tests use.
 var scriptA = append([]byte{0x00, 20}, bytes.Repeat([]byte{0xa1}, 20)...)
 var scriptB = append([]byte{0x76, 0xa9, 20}, append(bytes.Repeat([]byte{0xb2}, 20), 0x88, 0xac)...)
 var scriptC = append([]byte{0x51, 32}, bytes.Repeat([]byte{0xc3}, 32)...)
@@ -28,7 +27,7 @@ var addrA = addrindex.Address(scriptA)
 var addrB = addrindex.Address(scriptB)
 var addrC = addrindex.Address(scriptC)
 
-// tx is one transaction's two sides: what it pays, and what it spends.
+// tx is one transaction: what it pays and what it spends.
 type tx struct {
     outs  []core.Payment
     spent []core.Payment
@@ -45,10 +44,8 @@ func blockOf(when int64, txs ...tx) core.Block {
     return blk
 }
 
-// chain is a node holding blocks, which the scan reads over RPC the way it reads
-// a real one. Every getblock is recorded in fetched, under mu, since a chunk's
-// blocks are read on several goroutines at once; a height in fail answers with
-// an error, and onFetch, when set, is called with each height asked for.
+// chain is a node holding blocks. It records every height read in fetched,
+// refuses those in fail, and calls onFetch, if set, with each.
 type chain struct {
     tip     int
     blocks  map[int]core.Block
@@ -64,9 +61,8 @@ func serve(t *testing.T, c *chain) *chain {
     return c
 }
 
-// respond names each block by its height, and answers getblock with the block
-// as verbosity 3 reports it: an input per spent prevout, and none carrying one
-// for a transaction that spends nothing, which is how a coinbase reads.
+// respond names each block by its height and answers getblock as verbosity 3
+// does.
 func (c *chain) respond(method string, params []any) (any, error) {
     switch method {
     case "getblockcount":
@@ -97,11 +93,8 @@ func (c *chain) respond(method string, params []any) (any, error) {
     return nil, fmt.Errorf("unexpected call %s %v", method, params)
 }
 
-// open creates the tables the scan writes into and points the package at them,
-// both empty: the keep-up path follows only the addresses addrstat holds, so a
-// test seeds the ones it wants followed (seed). recent is 0, so a
-// pass folds every block it reads into addrstat and the tests of what the
-// statistics hold can read that table alone; the staging tests raise it.
+// open creates empty tables and points the package at them, with recent at 0
+// so every block read is folded.
 func open(t *testing.T) *sql.DB {
     t.Helper()
     var saved = recent
@@ -115,8 +108,7 @@ func open(t *testing.T) *sql.DB {
     return handle
 }
 
-// seed gives each address an empty row of its own form, which is what makes the
-// scan follow it — the rows a pre-build would have installed.
+// seed gives each address an empty row, which makes the scan follow it.
 func seed(t *testing.T, addrs ...string) {
     t.Helper()
     for _, addr := range addrs {
@@ -150,8 +142,7 @@ func statOf(t *testing.T, addr string) Stat {
     return s
 }
 
-// rows is how many rows the table holds under addr — 0 or 1, since the address
-// is the primary key.
+// rows is how many rows the table holds under addr.
 func rows(t *testing.T, addr string) int {
     t.Helper()
     var n int
@@ -161,17 +152,8 @@ func rows(t *testing.T, addr string) int {
     return n
 }
 
-// The chain pays addrA twice and then spends from it, paying part to addrB and
-// part back to addrA and leaving the rest as a fee. Everything the records hold
-// is asserted against what those blocks actually moved — and every one of the
-// three addresses is a row the scan wrote itself, nothing having been seeded.
-//
-// spends both of addrA's outputs, pays 3000 to addrB and 4000 back, so the fee
-// is 1000
-//
-// the fee is charged once, though the transaction spends two of its outputs
-//
-// three transactions: two paying it, one both spending from it and paying it
+// The records match what the blocks moved, including a transaction that spends
+// two outputs of an address and pays it back.
 func TestCollectGathersStatistics(t *testing.T) {
     open(t)
     seed(t, addrA, addrB, addrC)
@@ -203,8 +185,7 @@ func TestCollectGathersStatistics(t *testing.T) {
     if Count() != 3 { t.Errorf("Count = %d, want the three addresses the chain paid", Count()) }
 }
 
-// An address emptied keeps its row and its history, whether the block that
-// emptied it is folded with the one that paid it or in a later pass.
+// An emptied address keeps its row and history.
 func TestEmptiedAddressIsKept(t *testing.T) {
     open(t)
     seed(t, addrA, addrB)
@@ -234,8 +215,7 @@ func TestEmptiedAcrossChunksIsKept(t *testing.T) {
     if a := statOf(t, addrA); a.Balance != 0 || a.Txs != 2 { t.Errorf("addrA = %+v after a later pass emptied it", a) }
 }
 
-// A transaction that both pays an address and spends from it is one transaction
-// for it, not two.
+// A transaction that both pays an address and spends from it counts once.
 func TestTransactionCountedOncePerAddress(t *testing.T) {
     open(t)
     seed(t, addrA, addrB, addrC)
@@ -252,8 +232,7 @@ func TestTransactionCountedOncePerAddress(t *testing.T) {
     if a.Fees != 400 { t.Errorf("fees = %d, want 400", a.Fees) }
 }
 
-// The scan resumes from its cursor: a second pass fetches only what is new and
-// adds to what is stored rather than counting a block twice.
+// A second pass reads only the new blocks and adds to what is stored.
 func TestCollectResumes(t *testing.T) {
     open(t)
     seed(t, addrA, addrB, addrC)
@@ -273,11 +252,7 @@ func TestCollectResumes(t *testing.T) {
     if h, ok := cursors.Get(cursors.AddrStat); !ok || h != 1 { t.Errorf("cursor = %d ok=%v, want 1", h, ok) }
 }
 
-// The three ranked address lists are built from these records, so a pass that
-// moved them says so — and one that found nothing to do says nothing, or every
-// idle tick would rebuild three indexes for no reason.
-//
-// nothing new: the cursor is at the tip, so there is nothing to announce
+// A pass that moved the records signals it, and an idle one does not.
 func TestCollectSignalsWhenItHasCaughtUp(t *testing.T) {
     open(t)
     seed(t, addrA)
@@ -300,8 +275,7 @@ func TestCollectSignalsWhenItHasCaughtUp(t *testing.T) {
     }
 }
 
-// An address the scan has not been past has no row, so there is nothing for Get
-// to answer with and the live path answers it instead.
+// Get reports nothing for an address without a row.
 func TestGetWaitsForSomethingToReport(t *testing.T) {
     open(t)
     seed(t, addrA, addrC)
@@ -315,7 +289,7 @@ func TestGetWaitsForSomethingToReport(t *testing.T) {
     if _, ok := Get(addrC); ok { t.Error("answered for an address the chain never paid") }
 }
 
-// Init is run on every start, so one must leave the scan's place alone.
+// A second Init keeps the cursor.
 func TestRepeatedInitKeepsTheCursor(t *testing.T) {
     var handle = open(t)
     seed(t, addrA)
@@ -330,18 +304,15 @@ func TestRepeatedInitKeepsTheCursor(t *testing.T) {
     if a := statOf(t, addrA); a.Recv != 500 { t.Errorf("a repeated Init changed the record: %+v", a) }
 }
 
-// scriptOf is a distinct segwit script for each n, so a test can pay as many
-// addresses as it likes.
+// scriptOf is a distinct segwit script for each n.
 func scriptOf(n int) []byte {
     var hash = make([]byte, 20)
     binary.BigEndian.PutUint32(hash, uint32(n)+1)
     return append([]byte{0x00, 20}, hash...)
 }
 
-// busyChain is blocks 0..tip, each paying a few addresses old and new and
-// spending what an earlier block paid, so addresses run across blocks — paid in
-// one, spent in another, some emptied — which is what a merge of per-block
-// records has to get right.
+// busyChain is blocks 0..tip with addresses paid, spent from and emptied
+// across blocks.
 func busyChain(tip int) *chain {
     var c = &chain{tip: tip, blocks: map[int]core.Block{}}
     for h := 0; h <= tip; h++ {
@@ -353,7 +324,7 @@ func busyChain(tip int) *chain {
     return c
 }
 
-// table is every row, keyed by address, for comparing two scans' results.
+// table is every row, keyed by address.
 func table(t *testing.T) map[string]Stat {
     t.Helper()
     var out = map[string]Stat{}
@@ -371,8 +342,8 @@ func table(t *testing.T) map[string]Stat {
     return out
 }
 
-// Folding a block at a time writes exactly the table folding a hundred at a time
-// does, and so does Merge, block by block, staging nothing — the tool's path.
+// Folding one block at a time, a hundred at a time, and Merge all write the
+// same table.
 func TestFoldSizesAndMergeAgree(t *testing.T) {
     var merging = mergeBlocks
     defer func() { mergeBlocks = merging }()
@@ -403,9 +374,7 @@ func TestFoldSizesAndMergeAgree(t *testing.T) {
     }
 }
 
-// Merge counts a block the bot has staged once: its staged rows go in the same
-// transaction, so a build over a database the bot already wrote does not add
-// them a second time at the next fold.
+// Merge counts a block already staged only once.
 func TestMergeReplacesStagedBlock(t *testing.T) {
     open(t)
     recent = 5
@@ -421,9 +390,8 @@ func TestMergeReplacesStagedBlock(t *testing.T) {
     if a.Txs != 2 { t.Errorf("Get = %+v, want its two transactions counted once", a) }
 }
 
-// A fold covers a run of blocks with nothing missing, so the cursor never passes
-// a block that has not been applied: no block is asked for at or below the
-// cursor, none is asked for twice, and none past the round the cursor allows.
+// No block is read twice, at or below the cursor, or past the round it belongs
+// to.
 func TestFoldLeavesNoGap(t *testing.T) {
     var merging, round = mergeBlocks, roundBlocks
     defer func() { mergeBlocks, roundBlocks = merging, round }()
@@ -447,9 +415,7 @@ func TestFoldLeavesNoGap(t *testing.T) {
     if h, ok := cursors.Get(cursors.AddrStat); !ok || h != 120 { t.Errorf("cursor = %d ok=%v, want 120", h, ok) }
 }
 
-// A block that cannot be read fails the pass, and the cursor stays below it. The
-// blocks written before the failure are kept, and the retry reads what is missing
-// and ends with the table a pass with no failure writes.
+// A failed block fails the pass below it, and the retry reads what is missing.
 func TestFailureResumes(t *testing.T) {
     open(t)
     seed(t, paid(busyChain(30))...)
@@ -479,7 +445,7 @@ func TestFailureResumes(t *testing.T) {
     }
 }
 
-// staged is how many distinct blocks recaddrstat holds.
+// staged is how many blocks recaddrstat holds.
 func staged(t *testing.T) int {
     t.Helper()
     var n int
@@ -487,9 +453,7 @@ func staged(t *testing.T) int {
     return n
 }
 
-// A pass leaves the newest `recent` blocks in recaddrstat and folds the rest, and
-// the readers see the two together: Get, Count and Height answer as if every
-// block read were folded.
+// The newest blocks stay staged, and Get, Count and Height include them.
 func TestRecentBlocksStayStaged(t *testing.T) {
     open(t)
     seed(t, addrA, addrB, addrC)
@@ -514,8 +478,8 @@ func TestRecentBlocksStayStaged(t *testing.T) {
     if Count() != 3 { t.Errorf("Count = %d, want 3: addrA, addrB and addrC", Count()) }
 }
 
-// Rollback deletes the disconnected block's staged rows and those above it, and
-// the next pass reads those heights again from the chain that replaced them.
+// Rollback removes the staged blocks, and the next pass reads those heights
+// again.
 func TestRollbackRereadsDisconnectedBlocks(t *testing.T) {
     open(t)
     seed(t, addrA, addrB, addrC)
@@ -550,8 +514,7 @@ func TestRollbackRereadsDisconnectedBlocks(t *testing.T) {
     if _, ok := Get(addrC); ok { t.Error("addrC still answered, paid only by a disconnected block") }
 }
 
-// A block written after the cursor has passed it writes nothing, or every read
-// would count it twice until the next fold.
+// A block at or below the cursor is not staged.
 func TestRecordSkipsFoldedBlocks(t *testing.T) {
     open(t)
     seed(t, paid(busyChain(5))...)
@@ -565,9 +528,7 @@ func TestRecordSkipsFoldedBlocks(t *testing.T) {
     if len(table(t)) != len(before) { t.Error("addrstat changed") }
 }
 
-// The keep-up path follows only the addresses addrstat holds: a block paying one
-// it does not hold stages nothing for it, and the fold neither gives it a row nor
-// takes one from an address it emptied.
+// An address without a row gets none, and an emptied one keeps its own.
 func TestUpdateFollowsOnlyKnownAddresses(t *testing.T) {
     open(t)
     recent = 1

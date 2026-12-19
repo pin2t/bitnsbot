@@ -17,17 +17,13 @@ import "bitnsbot/rates"
 import "bitnsbot/txwatches"
 import "bitnsbot/watches"
 
-// appSource is the data a Mini App renders: main's implementation of app.Source,
-// adapting the fee cache, the database and the formatters to it so the Mini Apps
-// stay unaware of Bitcoin Core, the price feeds and the caches. Telegram's app and
-// the MAX one each get one, so the two show the same chain. platform is the one
-// the app is on — its watch list, its watch button and its aliases act on that
-// platform's watches, and a watch added from it is notified through it.
+// appSource implements app.Source over the bot's caches, database and
+// formatters. platform is the messenger its watches belong to.
 type appSource struct {
     platform string
 }
 
-// Network is the chain card, as the background refresh last cached it.
+// Network is the Blockchain card, as last cached.
 func (s appSource) Network() app.Network {
     networkMu.Lock()
     defer networkMu.Unlock()
@@ -37,25 +33,11 @@ func (s appSource) Network() app.Network {
 // blocksPerPage is how many rows one batch of the Blocks tab carries.
 const blocksPerPage = 12
 
-// blocksMaxRows bounds a list restored by Back, which is as deep as the reader
-// had scrolled. Twenty batches is further than anyone scrolls, and it is what
-// stops an edited down= from asking for every block ever cached.
+// blocksMaxRows bounds how many rows a list restored by Back holds.
 const blocksMaxRows = blocksPerPage * 20
 
-// Blocks reads one window of the recent-block list straight out of the blocks
-// table — `order by height desc`, which is the primary key read backwards, so
-// there is no sorting and no node round trip, and `where height < ?` starts a
-// batch at a given block without stepping over the ones above it.
-//
-// It asks for one row more than it returns: whether there is another batch below
-// this one is what the trailing sentinel is rendered on, and a count of the whole
-// table would be a scan of it.
-//
-// Down asks for every row back to the block a reader had scrolled to, which
-// is why the limit is the deeper one above rather than a batch.
-//
-// A restore renders down to the row that was tapped; that there are more
-// below it is what keeps the list's own sentinel alive.
+// Blocks reads one window of the recent-block list from the blocks table,
+// newest first.
 func (s appSource) Blocks(lang string, rng app.Range) app.Blocks {
     var out = app.Blocks{Top: rng.After}
     if db == nil { return out }
@@ -105,17 +87,8 @@ func (s appSource) Blocks(lang string, rng app.Range) app.Blocks {
     return out
 }
 
-// BlockInfo backs the Mini App's block details page. It loads or computes the
-// same record /info uses and renders the same lines from it, in the reader's
-// language — which arrives with the request rather than from a chat, since the
-// page has no chat behind it. A computed record is not stored: the collector is
-// the only thing that fills the cache.
-//
-// Title is set even when the lookup fails, so the page still names what was
-// asked for rather than reading "Block ". Kind says what this page is, which
-// the app cannot always tell from the URL: a block hash has a txid's shape,
-// so it arrives at the transaction endpoint and lands here — and a block has
-// nothing to watch.
+// BlockInfo is the block details page, with the lines /info prints. A block
+// not in the cache is computed but not stored.
 func (s appSource) BlockInfo(lang string, height int64) app.Info {
     var out = app.Info{Title: i18nl(lang).String("Block") + " " + group(height), Kind: "block"}
     var bi, ok = blocks.Load(height)
@@ -143,19 +116,9 @@ func (s appSource) BlockInfo(lang string, height int64) app.Info {
     return out
 }
 
-// TxInfo backs the transaction details page. A block hash has the same 64-hex
-// shape as a txid and only the node can tell them apart, so — exactly as info()
-// does for the bot — an id the node has a block header for is shown as that
-// block instead. Both live on the Blocks tab, so the handoff is seamless.
-//
-// the same ids the bot gives buttons for, which is already only what the
-// text shows: the block it confirmed in, and the addresses on either side
-//
-// the app draws the input and output addresses as a two-sided flow under the
-// fields rather than as two more rows, so those lines are dropped here — the
-// bot's reply keeps them
-//
-// a block is named by height there, as "#963268"
+// TxInfo is the transaction details page, its inputs and outputs given as a
+// two-sided flow. An id that turns out to be a block hash is shown as that
+// block.
 func (s appSource) TxInfo(lang, txid string) app.Info {
     var out = app.Info{Title: short(txid)}
     if !core.Enabled() { return out }
@@ -184,11 +147,8 @@ func (s appSource) TxInfo(lang, txid string) app.Info {
         InCount: d.inCount, OutCount: d.outCount}
 }
 
-// AddrInfo backs the address details page. An input that is not an address at
-// all says so, rather than reporting an empty history as fact.
-//
-// no core check here: an address the statistics collector follows is
-// answered out of the database, which is the whole point of gathering it
+// AddrInfo is the address details page. An input that is not an address says
+// so.
 func (s appSource) AddrInfo(lang, addr string) app.Info {
     var out = app.Info{Title: short(addr)}
     var ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
@@ -208,10 +168,8 @@ func (s appSource) AddrInfo(lang, addr string) app.Info {
     return out
 }
 
-// AddrTxs backs the transaction views under the address page: one batch of
-// newest-first transactions, resolved from the address index the same way the
-// stats are, but windowed so scrolling fetches a few at a time. from is how
-// many views the reader has already been shown.
+// AddrTxs is one batch of an address's transactions, newest first. from is how
+// many the reader has already been shown.
 func (s appSource) AddrTxs(lang, addr string, from int) app.Txs {
     var out = app.Txs{Addr: addr, Next: from}
     if !core.Enabled() { return out }
@@ -224,15 +182,8 @@ func (s appSource) AddrTxs(lang, addr string, from int) app.Txs {
     return out
 }
 
-// SetWatch backs the Mini Apps' watch button, with watching() answering its
-// state. It goes through the same addWatch/removeWatch the /watch and /unwatch
-// commands use, so a watch added from an app fires notifications exactly like
-// one added from the chat.
-//
-// SetWatch adds or removes a watch and reports the state it ended in — which is
-// what the button renders, so a refusal shows as unpushed rather than lying.
-// platform is the one the app is on: the watch is filed under it, and the
-// notifier goroutine adding one starts sends through it.
+// SetWatch adds or removes a watch the way /watch and /unwatch do, and reports
+// the state it ended in.
 func (s appSource) SetWatch(chat int64, kind, id string, on bool) (bool, error) {
     var platform = s.platform
     if !on {
@@ -250,8 +201,7 @@ func (s appSource) SetWatch(chat int64, kind, id string, on bool) (bool, error) 
     return true, nil
 }
 
-// MinerInfo backs the miner details page, opened from a pool name in the block
-// list. The figures and their formatting are /miners', so the two agree.
+// MinerInfo is the miner details page, with /miners' figures.
 func (appSource) MinerInfo(lang, name string) app.Info {
     var out = app.Info{Title: name}
     var s, ok = miners.Get(name)
@@ -267,11 +217,7 @@ func (appSource) MinerInfo(lang, name string) app.Info {
     return out
 }
 
-// Watches backs the Watches tab: the calling user's own watches, and nobody
-// else's. chat comes from the signed launch data, and the same chat-scoping the
-// bot applies in watchesCmd is what keeps one user's list out of another's. Each
-// Mini App lists its own platform's watches — Telegram's or MAX's — since a chat
-// number means nothing without it.
+// Watches lists the watches of one chat on this platform.
 func (s appSource) Watches(chat int64) app.Watches {
     var platform = s.platform
     var records, err = watches.List()
@@ -290,25 +236,17 @@ func (s appSource) Watches(chat int64) app.Watches {
     return out
 }
 
-// appFields turns the bot's label/value pairs into the app's rows. The pairs are
-// already in the reader's language — the builders take it — so this only changes
-// their shape.
+// appFields turns label/value pairs into the app's rows.
 func appFields(pairs [][2]string) []app.Field { return linkFields(pairs, nil) }
 
-// linked is an id a row mentions: the text it appears as, and the id a tap on it
-// opens. The text is what the line actually shows — an address shortened by
-// short(), or "#963268" where a transaction names its block — since that is what
-// has to be found in the line to be made tappable.
+// linked is an id a row mentions: the text it appears as and the id a tap on
+// it opens.
 type linked struct {
     text string
     id   string
 }
 
-// linkFields is appFields with the ids marked up: each value is cut into the ids
-// it mentions and the text between them, which is what lets the app render an
-// address inside an output list, or a block's hash, as a tap. The pairs are the
-// bot's own and are not rewritten — a row mentioning no id keeps its whole value
-// — so this changes nothing about what the bot sends.
+// linkFields is appFields with the ids each value mentions made tappable.
 func linkFields(pairs [][2]string, links []linked) []app.Field {
     var out = make([]app.Field, 0, len(pairs))
     for _, p := range pairs {
@@ -317,9 +255,8 @@ func linkFields(pairs [][2]string, links []linked) []app.Field {
     return out
 }
 
-// splitLinks cuts one value at the ids it mentions, earliest first so the parts
-// come out in reading order. nil means the value mentions none, which is what
-// tells the page to render the line as it stands.
+// splitLinks cuts a value at the ids it mentions, in reading order, or returns
+// nil when it mentions none.
 func splitLinks(value string, links []linked) []app.Part {
     var parts []app.Part
     for {
@@ -339,8 +276,7 @@ func splitLinks(value string, links []linked) []app.Part {
     return parts
 }
 
-// Market reads the rate history straight from the database — cheap enough that
-// the card needs no cache of its own, unlike fees and the chain stats.
+// Market is the price card, read from the stored rate history.
 func (s appSource) Market(lang string) app.Market {
     var now, ok = rates.Last()
     if !ok { return app.Market{} }
@@ -384,17 +320,9 @@ func (s appSource) Fees() app.Fees {
         Slow: tier(rec.minimum), TxCount: group(int64(count))}
 }
 
-// Mempool backs the Mini App's mempool page. A negative after is the whole
-// page: the fields /mempool prints and the list as it stands. Anything else is
-// what an open page prepends — the arrivals newer than after, and the listed
-// ones mined since, whose rows it drops — with the fields as they stand now,
-// which the page swaps in over its own, so its counts move with its list.
-// Fields that cannot be read are left out of a prepend rather than replacing
-// good ones with an error.
-//
-// More says the page's list has a hole (see mp.List), so the page is handed the
-// whole list to replace its own with rather than a prepend that would leave a
-// gap.
+// Mempool is the mempool page. A negative after asks for the whole page;
+// otherwise it returns what an open page needs: the arrivals newer than after,
+// those mined since, and the current fields.
 func (s appSource) Mempool(lang string, after int64) app.Mempool {
     var out = app.Mempool{OK: true}
     var rows, ok = mempoolFields(lang)
@@ -415,9 +343,8 @@ func (s appSource) Mempool(lang string, after int64) app.Mempool {
     return whole
 }
 
-// mempoolFields are the lines /mempool prints — size, transaction count, flow
-// rate and the total its transactions move — read from memory, where the rawtx
-// frames keep them current, so the page asks the node nothing.
+// mempoolFields are the mempool page's figures: size, transaction count, flow
+// rate and total amount, read from memory.
 func mempoolFields(lang string) ([]app.Field, bool) {
     if !core.Enabled() {
         return []app.Field{{Label: i18nl(lang).String("Bitcoin node connection is not configured")}}, false
@@ -443,14 +370,10 @@ func mempoolFields(lang string) ([]app.Field, bool) {
     return appFields(pairs), true
 }
 
-// Watching reports whether the reader's chat on this platform watches id.
+// Watching reports whether a chat on this platform watches id.
 func (s appSource) Watching(chat int64, kind, id string) bool { return watching(s.platform, chat, id) }
 
-// SetAlias names a watch the reader already has — the second step of the app's
-// two-step add (the bell files the watch, the dialog names it) and what the
-// Watches tab's edit dialog calls. An empty alias never reaches it: the page
-// treats it as "leave it alone", so clearing a name is not something a stray
-// tap can do.
+// SetAlias names a watch the chat already has.
 func (s appSource) SetAlias(chat int64, kind, id, alias string) (bool, error) {
     return setAlias(s.platform, chat, id, alias)
 }

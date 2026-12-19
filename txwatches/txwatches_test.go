@@ -15,9 +15,8 @@ func TestConfirmsConsumes(t *testing.T) {
     }
 }
 
-// exact duplicate
-//
-// distinct: direct watch (addr "")
+// An exact duplicate is skipped, and a direct watch is not a duplicate of an
+// address's.
 func TestDedup(t *testing.T) {
     Reset()
     defer Reset()
@@ -29,9 +28,7 @@ func TestDedup(t *testing.T) {
     }
 }
 
-// direct
-//
-// address-derived
+// Remove drops only direct watches.
 func TestRemoveDirectOnly(t *testing.T) {
     Reset()
     defer Reset()
@@ -46,7 +43,7 @@ func TestRemoveDirectOnly(t *testing.T) {
     }
 }
 
-// direct, unaffected
+// RemoveAddrConfirms leaves direct watches alone.
 func TestRemoveAddrConfirms(t *testing.T) {
     Reset()
     defer Reset()
@@ -62,9 +59,7 @@ func TestRemoveAddrConfirms(t *testing.T) {
     }
 }
 
-// address-derived, not listed
-//
-// other chat
+// For lists only the chat's direct watches.
 func TestForDirectOnly(t *testing.T) {
     Reset()
     defer Reset()
@@ -77,9 +72,7 @@ func TestForDirectOnly(t *testing.T) {
     }
 }
 
-// A Telegram chat and a MAX chat with the same number are different chats: one
-// neither lists, removes nor renames the other's watches, and a confirmation
-// says which platform it is for.
+// The same chat number on two platforms is two chats.
 func TestPlatformsAreSeparate(t *testing.T) {
     Reset()
     defer Reset()

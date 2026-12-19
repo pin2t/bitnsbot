@@ -39,26 +39,8 @@ func watcherChats(watchID string) []int64 {
 	return ids
 }
 
-// TestWatchNotification drives the full address-watch notification path. Under
-// Core there is no server-side filter and no server push: ZMQ delivers every
-// mempool transaction and the bot matches locally, so the test hands the raw
-// transaction to broadcast exactly as zmq.go does on a rawtx frame.
-//
-// fee 0.0001 BTC = 10000 sat over 100 vB = 100 sat/vB
-//
-// 6-block target → 20 sat/vB
-//
-// 2-block target → 50 sat/vB
-//
-// Populate cachedFees so confEstimate can map fee rates to ETA without
-// calling Core's estimatesmartfee.
-//
-// alias "John"
-//
-// fee 0.0001 BTC = 10000 sat over 100 vB = 100 sat/vB; 100 >= 50 (2-block) → ~10-20 min
-//
-// the mempool notification also registers a one-shot confirmation watch, so
-// the chat gets a second message once this transaction is mined
+// A transaction paying a watched address sends a notification with its amount,
+// fee and alias, and registers a confirmation watch.
 func TestWatchNotification(t *testing.T) {
 	var sentMu sync.Mutex
 	var sent []string
@@ -166,11 +148,7 @@ func TestWatchNotification(t *testing.T) {
 	}
 }
 
-// chat 2 unwatches; only chat 1 must remain, both as a live watcher and in the store
-//
-// unwatching something not watched removes nothing
-//
-// bare /unwatch marks the chat pending and consumes the next plain message
+// /unwatch removes only the calling chat's watch, also after a bare command.
 func TestUnwatchFlow(t *testing.T) {
 	var sent []string
 	var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,13 +203,7 @@ func TestUnwatchFlow(t *testing.T) {
 	}
 }
 
-// nothing watched yet
-//
-// full ids present (not shortened) and tap-to-copy wrapped
-//
-// scoping: another chat's watch must not appear
-//
-// a watch id containing HTML metacharacters must be escaped
+// /watches lists the chat's own watches in full, with HTML escaped.
 func TestWatchesFlow(t *testing.T) {
 	var sent []string
 	var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,12 +250,7 @@ func TestWatchesFlow(t *testing.T) {
 	}
 }
 
-// TestWatchLimit seeds a chat up to maxSubscriptionsPerChat and checks that a new
-// /watch is rejected with the polite limit message instead of being stored.
-//
-// seed the chat exactly at the limit
-//
-// the rejected watch must not have been stored
+// /watch is refused when the chat is at maxSubscriptionsPerChat.
 func TestWatchLimit(t *testing.T) {
 	var sent []string
 	var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -321,8 +288,7 @@ func TestWatchLimit(t *testing.T) {
 	}
 }
 
-// a hashblock frame is what zmq.go turns into a checkConfirmations that finds
-// txid in the new block and messages chat 7
+// A watched transaction found in a new block sends a confirmation.
 func TestTxConfirmation(t *testing.T) {
 	var sentMu sync.Mutex
 	var sent []string
@@ -453,7 +419,7 @@ func TestAddrConfirmation(t *testing.T) {
 	}
 }
 
-// the two identical address confirmations dedup to one; the direct watch (addr "") stays distinct
+// A repeated address confirmation is kept once, beside a direct watch.
 func TestAddrConfirmDedup(t *testing.T) {
 	txwatches.Reset()
 	defer txwatches.Reset()
@@ -466,11 +432,8 @@ func TestAddrConfirmDedup(t *testing.T) {
 	}
 }
 
-// spendCoreServer fakes Core for a transaction *spending* watchedAddr: the
-// decoded transaction pays a stranger (plus change back to watchedAddr when
-// change is true), and the prevout its input references belongs to watchedAddr —
-// which is the only way the sending side is visible, since a decoded transaction
-// names receiving addresses only.
+// spendCoreServer fakes Core for a transaction spending from watchedAddr, with
+// change back to it when change is true.
 func spendCoreServer(t *testing.T, watchedAddr, txid string, change bool) *httptest.Server {
 	var inValue = 1.0001
 	var outs = []map[string]any{
@@ -510,10 +473,8 @@ func spendCoreServer(t *testing.T, watchedAddr, txid string, change bool) *httpt
 	})
 }
 
-// awaitNotification drives a watch on watchedAddr against the given fake core and
-// returns the address notification the chat received.
-// capturedMu/captured hold what the fake Telegram server received, so a test can
-// assert on messages sent after awaitNotification returns.
+// captured is the messages the fake Telegram server received, guarded by
+// capturedMu.
 var capturedMu sync.Mutex
 var captured []string
 
@@ -523,13 +484,8 @@ func sentMessages(t *testing.T) []string {
 	return append([]string(nil), captured...)
 }
 
-// Populate cachedFees so confEstimate can map fee rates to ETA without
-// calling Core's estimatesmartfee.
-//
-// cleanup runs after the caller's assertions, so stopNotify (which resets the
-// confirmation map) can't erase what the test is about to check
-//
-// ZMQ delivers the raw transaction; this is what zmq.go does with a rawtx frame
+// awaitNotification watches watchedAddr against the fake node, broadcasts the
+// transaction and returns the notification sent.
 func awaitNotification(t *testing.T, btcdSrv *httptest.Server, watchedAddr string) string {
 	capturedMu.Lock()
 	captured = nil
@@ -586,12 +542,7 @@ func awaitNotification(t *testing.T, btcdSrv *httptest.Server, watchedAddr strin
 	return ""
 }
 
-// Spending the whole balance with nothing back: the address only appears in the
-// inputs, so the notification is an outgoing one with no change/net lines.
-//
-// the whole 1.0001 BTC input left the address
-//
-// an outgoing transaction is worth a confirmation follow-up too
+// Spending everything reports an outgoing amount, without change or net lines.
 func TestSpendNotification(t *testing.T) {
 	var watchedAddr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 	var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
@@ -628,10 +579,7 @@ func TestSpendNotification(t *testing.T) {
 	}
 }
 
-// The usual spend: part goes to the recipient and the rest returns as change, so
-// the address is in both the inputs and the outputs and the report is a net move.
-//
-// 2.5 spent, 1.4999 back as change, so the address is down 1.0001 BTC
+// A spend with change reports what was sent, what came back and the net.
 func TestSpendWithChangeNotification(t *testing.T) {
 	var watchedAddr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 	var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
@@ -648,14 +596,8 @@ func TestSpendWithChangeNotification(t *testing.T) {
 	}
 }
 
-// Spend detection needs to know which outpoints a watched address owns, because
-// a spend names the outpoint and never the address. Core answers that directly
-// with scantxoutset — no history replay, unlike the btcd path — and seeding runs
-// in the background, so this waits for it.
-//
-// the scan must be asked for every address in one pass
-//
-// an unspent belonging to a different script must not be attributed to us
+// seedOutpoints registers the unspent outputs of every watched address in one
+// scan.
 func TestSeedOutpoints(t *testing.T) {
 	var addr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 	var script = "76a914aabbccddeeff88ac"
@@ -705,15 +647,7 @@ func TestSeedOutpoints(t *testing.T) {
 	}
 }
 
-// Core publishes a transaction on rawtx twice — when it enters the mempool and
-// again when it is mined — so broadcasting the same transaction twice must
-// produce exactly one message. Before this was fixed a watched payment produced
-// three messages: the mempool one, the confirmation, and a second "New
-// transaction" from the mined republish.
-//
-// the mined republish of the very same transaction
-//
-// a *different* transaction on the same address still notifies
+// A transaction broadcast twice notifies once, and another one notifies again.
 func TestBroadcastDedups(t *testing.T) {
 	var watchedAddr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 	var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
@@ -734,9 +668,7 @@ func TestBroadcastDedups(t *testing.T) {
 	}
 }
 
-// A transaction first seen already mined — a coinbase paying a watched address,
-// or one that arrived while the bot was down — has no earlier sighting to dedup
-// against, so it must still notify.
+// A transaction first seen already mined still notifies.
 func TestBroadcastNotifiesFirstSeenMined(t *testing.T) {
 	stopNotify()
 	defer stopNotify()
@@ -748,8 +680,7 @@ func TestBroadcastNotifiesFirstSeenMined(t *testing.T) {
 	}
 }
 
-// The confirmation message names the block it was mined in, so that block should
-// be one tap away like the txid and address are.
+// A confirmation has a button for its block.
 func TestConfirmationLinksBlock(t *testing.T) {
 	var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
 	var addr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"

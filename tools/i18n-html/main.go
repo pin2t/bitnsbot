@@ -1,21 +1,9 @@
-// i18n-html checks that a page's translations still have the same shape as the
-// page itself. Run it over a directory: for every reference xxx.html it finds
-// the translations xxx.<lang>.html beside it, reduces each to the parts a
-// translator must not touch — the tags, their attributes and the template
-// actions — and compares those as text. A translation that lost an element,
-// renamed a class or dropped a {{template}} call fails the check; one that only
-// rewrote the words passes.
+// i18n-html checks that a page's translations have the same structure as the
+// page itself. For every xxx.html in a directory it compares the tags,
+// attributes and template actions with those of each xxx.<lang>.html beside
+// it. The contents of <script> and <style> are ignored.
 //
 //	i18n-html ../telegram/
-//
-// It is the HTML half of what i18n-vet does for the Go string tables: nothing
-// else notices when a copy drifts, because a translated page is a whole second
-// file rather than a table of strings with one entry missing.
-//
-// What it deliberately does not see: the contents of <script> and <style>, which
-// are dropped whole. Both carry user-visible strings that a translation has to
-// rewrite, and neither can be compared without either forbidding that or
-// parsing JavaScript. A missing <script> block is still caught — its tags are.
 package main
 
 import "fmt"
@@ -23,9 +11,8 @@ import "os"
 import "path/filepath"
 import "strings"
 
-// text a reader sees lives in these attributes, so their values are stripped
-// like the text between tags. Every other attribute — class, hx-get, the SVG
-// path data — is structure and must match exactly.
+// translatable is the attributes whose values a reader sees, which a
+// translation may change.
 var translatable = map[string]bool{
     "placeholder":  true,
     "title":        true,
@@ -34,13 +21,10 @@ var translatable = map[string]bool{
     "aria-placeholder": true,
 }
 
-// raw is the set of elements whose content is not markup. Their bodies are
-// dropped without being scanned, which is also what keeps a "<" in a script
-// (i < 4, or an HTML string being assigned to innerHTML) from being read as a
-// tag.
+// raw is the elements whose contents are ignored.
 var raw = map[string]bool{"script": true, "style": true}
 
-// group the translations under the reference they belong to
+// main checks every page in the directory against its translations.
 func main() {
     if len(os.Args) != 2 {
         fmt.Fprintln(os.Stderr, "usage: i18n-html <directory>")
@@ -90,10 +74,8 @@ func main() {
     if bad > 0 { os.Exit(1) }
 }
 
-// split names the reference a file belongs to and the language it is in, which
-// is "" for the reference itself. A dot in the stem is a language tag only when
-// it looks like one, so a file named app.min.html is its own reference rather
-// than a translation into "min".
+// split is the reference a file belongs to and its language, "" for the
+// reference itself.
 func split(path string) (string, string) {
     var stem = strings.TrimSuffix(path, ".html")
     var dot = strings.LastIndex(stem, ".")
@@ -103,11 +85,8 @@ func split(path string) (string, string) {
     return stem[:dot], tag
 }
 
-// isLang is deliberately strict: two lowercase letters, optionally a region.
-// That is the shape of every code Telegram puts in language_code, and it is what
-// keeps a file like app.min.html being read as a translation into "min" — which
-// is a real ISO 639-3 code, so allowing three letters would make an ordinary
-// build artifact fail the check for a reason nobody would guess.
+// isLang reports whether s is a language tag: two lowercase letters and an
+// optional region.
 func isLang(s string) bool {
     var main, region, dashed = strings.Cut(s, "-")
     if len(main) != 2 || !lower(main) { return false }
@@ -129,15 +108,13 @@ func upper(s string) bool {
     return true
 }
 
-// lang reports the language a translation file is in, for the summary line.
+// lang is the language a translation file is in.
 func lang(path string) string {
     var _, l = split(path)
     return l
 }
 
-// diff reports the first line the two skeletons disagree on, which is where a
-// translation drifted. One line is enough: everything after it is usually the
-// same mistake echoing.
+// diff is the first line on which two skeletons differ.
 func diff(want, got []string) string {
     for i := 0; i < len(want) || i < len(got); i++ {
         var a, b = "(end of file)", "(end of file)"
@@ -156,15 +133,8 @@ func skeleton(path string) ([]string, error) {
     return strip(string(b)), nil
 }
 
-// strip reduces a page to the parts a translation has to reproduce exactly: one
-// line per tag and per template action, in the order they appear. The text
-// between tags is dropped except for the actions inside it, since that text is
-// precisely what a translation rewrites.
-//
-// A comment is neither structure nor user-visible text, so a
-// translation is free to keep, drop or translate it.
-//
-// The body is not markup: skip it whole rather than scan it.
+// strip reduces a page to its structure: one line per tag and per template
+// action, in order.
 func strip(src string) []string {
     var out []string
     for i := 0; i < len(src); {
@@ -197,15 +167,13 @@ func strip(src string) []string {
     return out
 }
 
-// index is strings.Index over an ASCII-lowercased haystack, so </SCRIPT> closes
-// a <script> the way a browser reads it.
+// index is strings.Index ignoring the case of hay.
 func index(hay, needle string) int {
     return strings.Index(strings.ToLower(hay), strings.ToLower(needle))
 }
 
-// tagEnd is the offset just past the ">" that closes the tag starting at i. A
-// quoted attribute value and a template action are both atomic, so a ">" inside
-// either does not end the tag.
+// tagEnd is the offset just past the tag starting at i. A ">" in a quoted
+// value or a template action does not end it.
 func tagEnd(src string, i int) int {
     for j := i + 1; j < len(src); {
         if _, n := action(src, j); n > 0 {
@@ -232,9 +200,7 @@ func tagEnd(src string, i int) int {
     return len(src)
 }
 
-// action reads a {{...}} template action at i, returning it and its length. It
-// is what survives inside text and inside a translated attribute value: the
-// words around it are the translation's business, the action is not.
+// action reads the template action at i, returning it and its length.
 func action(src string, i int) (string, int) {
     if !strings.HasPrefix(src[i:], "{{") { return "", 0 }
     var end = strings.Index(src[i:], "}}")
@@ -242,16 +208,9 @@ func action(src string, i int) (string, int) {
     return src[i : i+end+2], end + 2
 }
 
-// normalize rewrites one tag into its comparable form: the element name, then
-// each attribute with its whitespace collapsed, with the values a reader sees
-// reduced to the actions they contain. Collapsing the whitespace is what lets a
-// translation wrap its attributes differently — a longer word may not fit where
-// the original did.
-//
-// A doctype or a closing tag has no attributes — and no name to report,
-// since only an *opening* script or style tag begins a raw body. Naming the
-// closing one too made it skip ahead to the next </script>, swallowing
-// whatever tags lay between.
+// normalize rewrites one tag into its comparable form, with whitespace
+// collapsed and translatable values reduced to their actions. It also returns
+// the element's name, "" for a doctype or a closing tag.
 func normalize(tag string) (string, string) {
     var inner = strings.TrimSuffix(strings.TrimPrefix(tag, "<"), ">")
     inner = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(inner), "/"))
@@ -284,8 +243,8 @@ func normalize(tag string) (string, string) {
 
 func space(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-// readValue reads an attribute value, quoted or bare, and returns it with the
-// quotes removed along with the offset just past it.
+// readValue reads an attribute value at pos, without its quotes, and returns
+// it with the offset past it.
 func readValue(inner string, pos int) (string, int) {
     if pos < len(inner) && (inner[pos] == '"' || inner[pos] == '\'') {
         var q = inner[pos]
@@ -304,8 +263,7 @@ func readValue(inner string, pos int) (string, int) {
     return inner[start:pos], pos
 }
 
-// actions keeps only the template actions in a run of text, which is what a
-// translated attribute value must still carry.
+// actions keeps only the template actions in s.
 func actions(s string) string {
     var out strings.Builder
     for i := 0; i < len(s); {

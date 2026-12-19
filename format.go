@@ -13,18 +13,14 @@ func when(unix int64, lang string) string {
     return strings.ToLower(i18nl(lang).DateTime(time.Unix(unix, 0).UTC()))
 }
 
-// day is when without the clock time. An address's first and last activity is
-// read as a date — the hour of the day says nothing about it.
+// day is when without the clock time.
 func day(unix int64, lang string) string {
     if s := relative(unix, lang); s != "" { return s }
     return strings.ToLower(i18nl(lang).Date(time.Unix(unix, 0).UTC()))
 }
 
 // relative renders a time within the last three months as "2 days ago", and ""
-// for anything older, which belongs in absolute form. Each unit is a whole
-// phrase rather than a number, a unit and "ago" put together, because the
-// phrase is what translates: Spanish puts "hace" first, and Russian puts the
-// unit in the accusative ("1 минуту назад", not "1 минута назад").
+// for anything older.
 func relative(unix int64, lang string) string {
     var t = time.Unix(unix, 0)
     if !t.After(time.Now().AddDate(0, -3, 0)) { return "" }
@@ -43,9 +39,7 @@ func short(s string) string {
     return s[:6] + "..." + s[len(s)-6:]
 }
 
-// group renders an integer with space-separated thousands. The sign is split off
-// first: grouping "-100010000" as-is would put a space right after the minus
-// ("- 100 010 000"), since the loop counts back from the end of the whole string.
+// group renders an integer with space-separated thousands.
 func group(n int64) string {
     var sign = ""
     if n < 0 {
@@ -58,22 +52,14 @@ func group(n int64) string {
     return sign + s
 }
 
-// toSat converts a BTC amount as Bitcoin Core and the price APIs report it into
-// whole satoshi, the unit every amount is carried and calculated in once inside
-// the bot. This rounding is the one boundary between the two representations:
-// JSON hands us BTC as a float, 0.1 BTC has no exact float64 value, and summing
-// such floats accumulates error that integer satoshi cannot. Parse structs keep
-// float64 because that is what the wire format is; nothing downstream does.
+// toSat converts a BTC amount, as Bitcoin Core and the price APIs report it,
+// into whole satoshi.
 func toSat(btc float64) int64 { return int64(math.Round(btc * 1e8)) }
 
-// toBTC converts satoshi back to BTC for *display only* — never for
-// arithmetic. Exact for every real amount: the 21M-coin supply is 2.1e15 sats,
-// well inside float64's 2^53 integer range.
+// toBTC converts satoshi to BTC, for display only.
 func toBTC(sat int64) float64 { return float64(sat) / 1e8 }
 
-// metric renders a large number with a metric suffix, scaling by 1000 —
-// e.g. metric(3299245, 1) → "3.3 M", metric(6719, 1) → "6.7 k", and (used for
-// block difficulty) metric(79000000000000, 2) → "79 T".
+// metric renders a large number with an SI suffix: 3299245 as "3.3 M".
 func metric(f float64, decimals int) string {
     var unit = ""
     for _, u := range []string{" K", " M", " G", " T", " P", " E"} {
@@ -84,17 +70,14 @@ func metric(f float64, decimals int) string {
     return trimZeros(strconv.FormatFloat(f, 'f', decimals, 64)) + unit
 }
 
-// trimZeros drops a trailing ".500" down to ".5" and ".000" to nothing. It must
-// leave an integer alone: trimming "870" as a plain string would strip the zero
-// and yield "87".
+// trimZeros drops the trailing zeros of a decimal fraction and leaves an
+// integer alone.
 func trimZeros(s string) string {
     if !strings.Contains(s, ".") { return s }
     return strings.TrimRight(strings.TrimRight(s, "0"), ".")
 }
 
-// bigCount renders a large count the way people say one aloud — "1.4 B",
-// "12.5 M". Deliberately not metric, which is SI and says "G" where a count of
-// things reads as billions; and not money, which prefixes a dollar sign.
+// bigCount renders a large count as "1.4 B" or "12.5 M".
 func bigCount(n int64) string {
     var f = float64(n)
     var units = []struct {
@@ -107,8 +90,7 @@ func bigCount(n int64) string {
     return group(n)
 }
 
-// humSize renders a byte count with a 1000-scaled unit. decimals is per call
-// site: the bot's messages want two, the Mini App's card wants none.
+// humSize renders a byte count with a unit, scaled by 1000.
 func humSize(s int64, decimals int, lang string) string {
     var f = float64(s)
     var unit = i18nl(lang).String(" B")
@@ -120,19 +102,15 @@ func humSize(s int64, decimals int, lang string) string {
     return trimZeros(strconv.FormatFloat(f, 'f', decimals, 64)) + unit
 }
 
-// compactBTC renders a BTC amount compactly with a USD approximation at the
-// latest rate: as BTC once it reaches 0.05 BTC ("0.5 BTC"), otherwise in sats
-// ("100 000 sats"), so large and small amounts each read naturally.
+// compactBTC renders an amount with its USD value at the latest rate, in BTC
+// from 0.05 BTC up and in sats below.
 func compactBTC(sat int64, lang string) string {
     if sat >= BTCThreshold { return btcAmount(sat) }
     return amountLine(sat, time.Time{}, true, lang)
 }
 
-// periodText renders a duration as its two most-significant non-zero units among
-// years / months / days / hours / minutes — "3 years 2 days", "2 months 1 day",
-// "5 hours 10 minutes". Years and months use 365- and 30-day approximations,
-// extracted in order. Every unit is rendered before the zero ones are dropped,
-// so each key is a literal at its Plural call, where i18n-vet can see it.
+// periodText renders a duration as its two largest non-zero units among years,
+// months, days, hours and minutes: "3 years 2 days".
 func periodText(d time.Duration, lang string) string {
     var total = int64(d.Minutes())
     var years = total / (365 * 24 * 60)
@@ -168,10 +146,8 @@ func periodText(d time.Duration, lang string) string {
     return strings.Join(parts, " ")
 }
 
-// usd renders btc at the given USD/BTC rate. From $100 up the cents are dropped
-// as noise ("$90,000"); below $100 they're kept, where they matter ("$5.99"). The
-// sign is pulled out before either decision so a negative amount (the net move of
-// an address that just spent) reads "-$29,450", not "$-29450.00".
+// usd renders an amount in dollars at the given rate, with cents only below
+// $100.
 func usd(sat int64, rate float64) string {
     var value = toBTC(sat) * rate
     var sign = ""
@@ -188,12 +164,9 @@ func usd(sat int64, rate float64) string {
     return sign + "$" + s
 }
 
-// amountLine formats a BTC amount as "<sat> sats (≈ $usd)", appending the USD
-// approximation only when a rate is available. current selects the rate: the
-// last stored rate for mempool/notification amounts (no confirmed time), or the
-// rate nearest the transaction's time otherwise — falling back to the last
-// stored rate for confirmed times that predate our rate history, so an old
-// transaction still shows its value at today's rate rather than nothing.
+// amountLine formats an amount as "<sat> sats (≈ $usd)", the USD part only
+// when a rate is known. current uses the latest rate; otherwise it is the one
+// nearest at, or the latest when there is none.
 func amountLine(sat int64, at time.Time, current bool, lang string) string {
     var s = amountText(sat, lang)
     var rate float64
@@ -208,10 +181,8 @@ func amountLine(sat int64, at time.Time, current bool, lang string) string {
     return s
 }
 
-// btcAmount renders a BTC value as "<btc> BTC (≈ $usd)" at the latest rate —
-// used for the large /mempool totals, where sats would be unwieldy. Values ≥ 1
-// BTC show two decimals ("9449.72 BTC"); smaller ones keep sats precision
-// (trailing zeros trimmed) so a fraction of a BTC doesn't round away to nothing.
+// btcAmount renders an amount as "<btc> BTC (≈ $usd)" at the latest rate, with
+// two decimals from 1 BTC up and full precision below.
 func btcAmount(sat int64) string {
     var num string
     if sat >= 1e8 || sat <= -1e8 {
@@ -226,10 +197,8 @@ func btcAmount(sat int64) string {
     return s
 }
 
-// durationText renders elapsed time: "45 seconds", "12 minutes", "2 hours 5
-// minutes". It is only ever shown after "after", so its minutes and seconds are
-// the "-after" keys — Russian puts them in the accusative there
-// ("через 1 минуту"), where a period's are nominative.
+// durationText renders elapsed time as it reads after "after": "45 seconds",
+// "2 hours 5 minutes".
 func durationText(d time.Duration, lang string) string {
     switch {
     case d < time.Minute: return i18np(lang).Plural(int64(d.Seconds()), "second-after")
@@ -242,16 +211,14 @@ func durationText(d time.Duration, lang string) string {
     }
 }
 
-// trimNum formats a float with at most `decimals` places, trailing zeros (and a
-// trailing dot) trimmed — "123", "0.1", "4.5".
+// trimNum formats a float with at most decimals places, trailing zeros
+// trimmed.
 func trimNum(v float64, decimals int) string {
     return trimZeros(strconv.FormatFloat(v, 'f', decimals, 64))
 }
 
-// money renders a large dollar figure the way markets quote them —
-// "$1.33 T", "$31.9 B". Deliberately not `metric`, which is SI and so says "G"
-// where finance says "B"; market capitalisation reported in gigadollars would
-// read as a units error.
+// money renders a large dollar figure the way markets quote it: "$1.33 T",
+// "$31.9 B".
 func money(usd float64, lang string) string {
     var sign = ""
     if usd < 0 { sign, usd = "-", -usd }
@@ -267,13 +234,12 @@ func money(usd float64, lang string) string {
     return sign + "$" + trimNum(usd, 2)
 }
 
-// BTCThreshold is where a notification headline switches from sats to
-// BTC. From five million sats up the sats figure stops being readable at a
-// glance — "5 000 000 sats" versus "0.05 BTC", which is the same amount.
+// BTCThreshold is the amount, in satoshi, from which a headline shows BTC
+// instead of sats.
 const BTCThreshold = 5_000_000
 
-// amountText renders an amount for a notification headline: sats up to
-// BTCThreshold, BTC above it, trailing zeros trimmed either way.
+// amountText renders an amount in sats below BTCThreshold and in BTC from it
+// up.
 func amountText(sat int64, lang string) string {
     if sat >= BTCThreshold || sat <= -BTCThreshold {
         return trimNum(toBTC(sat), 8) + " BTC"
@@ -281,10 +247,7 @@ func amountText(sat int64, lang string) string {
     return group(sat) + " " + i18nl(lang).String("sats")
 }
 
-// signedAmountText renders a net amount for an address page's transaction
-// card: the same sats/BTC threshold as amountText, but the sign is always
-// explicit, so a glance shows whether the address gained or lost in the
-// transaction. Zero carries no sign, since neither direction is true.
+// signedAmountText is amountText with an explicit sign, none for zero.
 func signedAmountText(sat int64, lang string) string {
     if sat > 0 {
         return "+" + amountText(sat, lang)

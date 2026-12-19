@@ -6,43 +6,32 @@ import "fmt"
 import "math"
 import "time"
 
-// Block is what BlockAt reads for one height: when it was mined, and its
-// transactions in block order, each with the outputs it pays and the prevouts
-// its inputs spend. That is everything a touch needs — which scripts a
-// transaction pays, and which it spends from — without a single txid: a touch is
-// keyed by (height, tx index in block), not by txid — see package addrindex. The
-// position in Txs is that index.
+// Block is one block as a chain scan needs it: its height's time and its
+// transactions in block order.
 type Block struct {
     Hash string
     Time int64
     Txs  []Tx
 }
 
-// Tx is one transaction's two sides. A coinbase spends nothing, so its Spent is
-// empty rather than the transaction being left out, which is what keeps a
-// transaction's position in the block its index.
+// Tx is one transaction's outputs and the prevouts its inputs spend. A
+// coinbase spends nothing.
 type Tx struct {
     Outputs []Payment
     Spent   []Payment
 }
 
-// Payment is a scriptPubKey and the satoshi paid to it — one output of a
-// transaction, or one prevout an input spends. The index needs only the script;
-// a balance needs the amount too, so both are kept and each caller takes what it
-// uses.
+// Payment is a scriptPubKey and the satoshi paid to it: an output, or a
+// prevout an input spends.
 type Payment struct {
     Script []byte
     Sat    int64
 }
 
-// blockTimeout bounds one block's two calls. Nothing else does — the core
-// client sets no timeout of its own and a build runs under a context hours long
-// — so without it a node that stops answering would hold a pass for as long as
-// it stayed silent. A minute is far past what verbosity 3 of a full block takes.
+// blockTimeout bounds the calls that read one block.
 var blockTimeout = time.Minute
 
-// output is an amount and a script the way getblock reports them, which is the
-// same for an output and for the prevout an input spends.
+// output is an amount and a script the way getblock reports them.
 type output struct {
     Value        float64 `json:"value"`
     ScriptPubKey struct {
@@ -50,31 +39,9 @@ type output struct {
     } `json:"scriptPubKey"`
 }
 
-// BlockAt reads one block from Bitcoin Core's JSON-RPC, the same interface
-// everything else in the bot talks to, so a node needs nothing enabled beyond
-// its RPC server and ZMQ.
-//
-// One getblock at verbosity 3 carries all of it: every output's script and
-// amount, and every input's prevout with the same two — which Core reads from
-// its undo data, the only place a spend's script is written down. The reply is
-// read straight into a Block; nothing is serialized, and nothing but the fields a
-// scan uses is kept. It goes through core.Call rather than GetBlockVerbose,
-// whose transactions decode every field and whose cache would hold a hundred of
-// these.
-//
-// The price is JSON. Verbosity 3 of a full mainnet block is ~13.7 MB where the
-// same block and its spent outputs serialized are ~1.95 MB, and Core has to write
-// every field of it; a full-chain pass is correspondingly slower than one over
-// the binary REST endpoints this replaced.
-//
-// Every chain scan reads its blocks through this: the address index's build in
-// the bot and in tools/addrindex, addrstat, addrbal, and the tool's rankings.
-//
-// Core reports an amount as a BTC number, and a float's nearest value to one
-// is often a hair under it — 0.29 BTC is 28999999.999999996 satoshi — so the
-// satoshi are rounded, never truncated.
-//
-// a coinbase's input has no prevout, so it spends nothing
+// BlockAt reads the block at a height with one getblock at verbosity 3, which
+// carries every output and every input's prevout. Amounts are rounded to whole
+// satoshi.
 func BlockAt(ctx context.Context, height int) (Block, error) {
     var bctx, cancel = context.WithTimeout(ctx, blockTimeout)
     defer cancel()

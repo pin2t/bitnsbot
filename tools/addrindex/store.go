@@ -8,21 +8,14 @@ import "strconv"
 import "strings"
 import _ "modernc.org/sqlite"
 
-// store is what the two SQLite-writing commands keep the same way: one
-// connection, the pragmas that shape it for a bulk load that has to survive the
-// run, and a meta table saying what the rest of the database means. richbuild
-// and ababuild each embed it and add their own tables — see richdb.go and
-// abadb.go for what those hold.
+// store is what richStore and abaStore share: one connection and a meta table
+// describing the rest of the database.
 type store struct {
     db *sql.DB
 }
 
-// pragmas prepare the database for this job's shape: a few tens of millions of
-// rows written in bulk, and — unlike a one-shot load that can simply be run
-// again — a state that is meant to survive the run, so the journal stays on.
-// WAL with synchronous=NORMAL is what makes a committed height durable without
-// paying an fsync per batch; page_size leads, because it is fixed when the file
-// header is written and a later one is silently ignored.
+// pragmas prepare the database for bulk writes that survive a crash. page_size
+// must come first.
 var pragmas = []string{
     "PRAGMA page_size=16384",
     "PRAGMA journal_mode=WAL",
@@ -32,19 +25,8 @@ var pragmas = []string{
 
 const metaDDL = `create table meta (key text primary key, value text not null)`
 
-// openStore opens the database and creates each table it is given that is not
-// there yet, so a first run builds the file and a later one carries on with it.
-//
-// Rebuilding the answer table sorts every stored balance by address, which
-// for a mainnet run is gigabytes of scratch. SQLite would put that in /tmp,
-// which on this repo's own machine is a memory-backed filesystem — so it
-// goes beside the database, on whatever disk was big enough to hold it. This
-// has to happen before SQLite is first used, not merely before the sort:
-// modernc's libc copies the environment once, on the first call into it, and
-// never looks again.
-//
-// one connection, so the pragmas and the transactions below apply to the
-// same handle rather than to whichever of a pool a statement lands on
+// openStore opens the database on one connection and creates the given tables
+// when they are missing. SQLite's scratch files go beside the database.
 func openStore(path string, ddls ...string) (store, error) {
     if dir := filepath.Dir(path); dir != "" { os.Setenv("SQLITE_TMPDIR", dir) }
     var db, err = sql.Open("sqlite", "file:"+path)
@@ -65,9 +47,7 @@ func openStore(path string, ddls ...string) (store, error) {
     return store{db: db}, nil
 }
 
-// ensure creates a table only when it is missing, out of the same DDL a rebuild
-// uses — the alternative is a second copy of each schema wearing "if not
-// exists", free to drift from the first.
+// ensure creates a table from its DDL when it is missing.
 func ensure(db *sql.DB, ddl string) error {
     var _, err = db.Exec(strings.Replace(ddl, "create table ", "create table if not exists ", 1))
     return err
@@ -75,9 +55,7 @@ func ensure(db *sql.DB, ddl string) error {
 
 func (s *store) close() error { return s.db.Close() }
 
-// meta reads one marker, reporting whether it is there at all — an absent height
-// is a database that has never been built, which is not the same as one built up
-// to block 0, and an absent hash is one written before this run's code kept one.
+// meta reads one marker and reports whether it is there.
 func (s *store) meta(key string) (string, bool, error) {
     var text string
     var err = s.db.QueryRow("select value from meta where key = ?", key).Scan(&text)

@@ -6,10 +6,8 @@ import "strings"
 import "time"
 import "bitnsbot/logging"
 
-// logWriter is the ResponseWriter Log hands a Mini App's handler, so the handler
-// can say its answer came from a cache (Hit) — which nothing outside it can see.
-// Unwrap is what lets http.NewResponseController reach the server's own writer,
-// which the event streams flush through.
+// logWriter is the ResponseWriter Log hands a handler, which Hit marks. Unwrap
+// lets http.NewResponseController reach the server's own writer.
 type logWriter struct {
     http.ResponseWriter
     hit bool
@@ -17,14 +15,9 @@ type logWriter struct {
 
 func (l *logWriter) Unwrap() http.ResponseWriter { return l.ResponseWriter }
 
-// Log wraps a Mini App's handler so every request it serves is logged once, at
-// INFO, when the handler returns:
-//
-//     mini app: GET /addresses?kind=rich&to=watches [123.4.5.6] [ru] [0.09 ms] [cached]
-//
-// name is the app the line is from and lang the language the request is answered
-// in. Every request is logged, a rejected or malformed one too, and an event
-// stream when it closes, so its time is how long it was open.
+// Log wraps a Mini App's handler so every request is logged at INFO when it
+// returns, with its address, language and duration. name is the app and lang
+// the request's language.
 func Log(name string, h http.Handler, lang func(*http.Request) string) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         var started = time.Now()
@@ -41,11 +34,8 @@ func Hit(w http.ResponseWriter) {
     if lw, ok := w.(*logWriter); ok { lw.hit = true }
 }
 
-// ClientIP is the address a request came from. Both Mini Apps sit behind a
-// Cloudflare tunnel, so the connection itself is always from localhost:
-// Cloudflare names the reader in CF-Connecting-IP, and True-Client-IP is the
-// same on plans that send it. Only a request that reached the server without
-// either — one from the machine itself — is named by its connection.
+// ClientIP is the address a request came from: CF-Connecting-IP, else
+// True-Client-IP, else the connection's own.
 func ClientIP(r *http.Request) string {
     if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" { return ip }
     if ip := strings.TrimSpace(r.Header.Get("True-Client-IP")); ip != "" { return ip }

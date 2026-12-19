@@ -9,9 +9,8 @@ const mpTx1 = "aa000000000000000000000000000000000000000000000000000000000000a1"
 const mpTx2 = "bb000000000000000000000000000000000000000000000000000000000000b2"
 const mpTx3 = "cc000000000000000000000000000000000000000000000000000000000000c3"
 
-// liveMempool is the page with two arrivals, and what an open page at sequence
-// 7 prepends: one more arrival, one of the listed two mined since, and the
-// fields as they stand now.
+// liveMempool is the page with two arrivals, and what is prepended after
+// sequence 7.
 func liveMempool(after int64) app.Mempool {
     if after >= 0 {
         return app.Mempool{OK: true, Top: 9, Gone: []string{mpTx1},
@@ -31,7 +30,7 @@ func mempoolSource() fakeSource {
     return fakeSource{f: liveFees(), mp: map[int64]app.Mempool{-1: liveMempool(-1), 7: liveMempool(7)}}
 }
 
-// The mempool count on the fee card is what opens the page, in every language.
+// The fees card links to the mempool page in every language.
 func TestFeesCardLinksToMempool(t *testing.T) {
     var h = handler(t, "TESTTOKEN", mempoolSource().options())
     for _, lang := range langs {
@@ -82,10 +81,7 @@ func TestMempoolPage(t *testing.T) {
     }
 }
 
-// A prepend carries the new rows under a fresh sentinel, deletes the rows of
-// the transactions mined since, and swaps the fields in over the page's own —
-// which the page therefore has to carry under the same id. A prepend with no
-// fields leaves the page's alone.
+// A prepend adds the new rows, removes the mined ones and updates the fields.
 func TestNewMempoolPrepends(t *testing.T) {
     var h = handler(t, "TESTTOKEN", mempoolSource().options())
     var w = get(h, "/newmempool?after=7", freshInitData("TESTTOKEN"))
@@ -125,7 +121,7 @@ func TestNewMempoolPrepends(t *testing.T) {
     }
 }
 
-// More new arrivals than fit replace the list rather than leave a gap in it.
+// More new arrivals than fit replace the list.
 func TestNewMempoolOverflowReplacesTheList(t *testing.T) {
     var src = mempoolSource()
     var whole = liveMempool(-1)
@@ -143,8 +139,7 @@ func TestNewMempoolOverflowReplacesTheList(t *testing.T) {
     }
 }
 
-// The page is rendered afresh every time: a cached copy would show a list
-// minutes old.
+// The mempool page is never cached.
 func TestMempoolIsNotCached(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -157,7 +152,7 @@ func TestMempoolIsNotCached(t *testing.T) {
     }
 }
 
-// A transaction opened from the list goes Back to the list.
+// Back from a transaction opened from the list returns to it.
 func TestTxFromMempoolGoesBackToIt(t *testing.T) {
     var w = get(handler(t, "TESTTOKEN", mempoolSource().options()), "/tx?id="+mpTx2+"&from=mempool", freshInitData("TESTTOKEN"))
     if !strings.Contains(w.Body.String(), `<button hx-get="mempool" hx-target="#blocklist" hx-swap="outerHTML">`) {

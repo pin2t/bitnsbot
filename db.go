@@ -12,24 +12,12 @@ import "time"
 import "modernc.org/sqlite"
 import "bitnsbot/logging"
 
-// db is the bot's SQLite database, and the handle every package that stores
-// anything is given. One file, one handle.
+// db is the bot's SQLite database, shared by every package that stores
+// anything.
 var db *sql.DB
 
-// dsn carries the pragmas rather than running them, because a PRAGMA applies to
-// the connection that ran it and database/sql hands out a pool: in the DSN the
-// driver applies them to every connection it opens.
-//
-// WAL is what lets the chain scans write while a webhook handler or the Mini App
-// reads — bbolt's one-writer-many-readers property, which this had to keep.
-// synchronous=NORMAL is WAL's safe setting (a commit survives a crash of the
-// process; only a power cut can lose the last transactions, which for a cache of
-// public chain data is the right trade against an fsync per commit).
-// busy_timeout is what turns "database is locked" into a wait: SQLite allows one
-// writer at a time, and the collectors do sometimes flush at once.
-//
-// on, so mineraddr and minertag cannot name a pool the miners table does
-// not have: an address is only ever attributed to a pool that exists
+// dsn is the data source name for path, with the pragmas every connection
+// gets: WAL, synchronous=NORMAL, a busy timeout and foreign keys.
 func dsn(path string) string {
     return "file:" + path +
         "?_pragma=journal_mode(WAL)" +
@@ -38,13 +26,8 @@ func dsn(path string) string {
         "&_pragma=foreign_keys(on)"
 }
 
-// openDB opens the SQLite database into db. It hands the handle to no package:
-// main does that right after, each package's Init creating its tables, and the
-// tests do it through openTestDB.
-//
-// A few connections rather than one: reads should not queue behind a
-// thousand-block flush. Writes serialize on SQLite's own write lock, which
-// busy_timeout above is what makes them wait for rather than fail on.
+// openDB opens the SQLite database into db. The tables are created by each
+// package's Init.
 func openDB(path string) error {
     logging.Db("open %s", path)
     var base, err = sqlite.NewConnector(dsn(path))
@@ -58,8 +41,7 @@ func openDB(path string) error {
 }
 
 // loggedConnector opens connections that log every statement they run at DB
-// level. database/sql has no hook for that, so it is done beneath it, which is
-// what modernc.org/sqlite's NewConnector exists for.
+// level.
 type loggedConnector struct{ driver.Connector }
 
 func (c loggedConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -68,11 +50,9 @@ func (c loggedConnector) Connect(ctx context.Context) (driver.Conn, error) {
     return loggedConn{conn}, nil
 }
 
-// loggedConn delegates every optional interface database/sql looks for on the
-// sqlite connection, because one left out is not an error but a silent
-// fallback: without ExecerContext every Exec would be prepared, run and closed
-// again, and without SessionResetter and Validator a broken connection would go
-// back into the pool.
+// loggedConn is a connection that logs its statements. It delegates every
+// optional interface of the sqlite connection, since database/sql silently
+// falls back without them.
 type loggedConn struct{ driver.Conn }
 
 func (c loggedConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -85,8 +65,7 @@ func (c loggedConn) QueryContext(ctx context.Context, query string, args []drive
     return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 }
 
-// PrepareContext logs nothing itself: a prepared statement is logged each time
-// it runs, which is what a query is.
+// PrepareContext returns a statement that is logged each time it runs.
 func (c loggedConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
     var stmt, err = c.Conn.(driver.ConnPrepareContext).PrepareContext(ctx, query)
     if err != nil { return nil, err }
@@ -127,39 +106,15 @@ func closeDB() error {
     return err
 }
 
-// backupScriptTimeout bounds the post-backup script. Without it a script that
-// hangs — a stalled upload, a prompt nobody answers — would wedge the backup
-// goroutine and silently stop every later backup. A package var so tests shrink it.
+// backupScriptTimeout bounds how long the post-backup script may run.
 var backupScriptTimeout = 30 * time.Minute
 
-// backupCheck is how often the goroutine asks whether a backup is due, which is
-// not the same thing as how often one is taken: db.backup.interval is how old a
-// backup may get, and this is how often that age is looked at. A package var so
-// tests shrink it.
+// backupCheck is the longest the backup goroutine waits between checks.
 var backupCheck = time.Hour
 
 // startBackup keeps a copy of the database at path no older than interval,
-// running script (when set) after each copy, and returns how often it checks
-// plus a stop for that goroutine. It logs when the first backup is due —
-// "next backup in ~2h", or "now" for a copy missing or already stale, which the
-// goroutine then takes at once.
-//
-// The check is hourly rather than once per interval because of the deployment
-// setup: scripts/update.sh restarts the service on every new commit, and a
-// ticker's phase restarts with the process, so a daily one left a backup that
-// was merely *not yet* due at the restart waiting a further full interval — two
-// days old before being retaken. The file's own mtime is the whole state.
-//
-// The wait is the smaller of that and the time the copy has left, so a backup
-// happens *when* it comes due. A plain ticker is not the same thing and was
-// measured getting it wrong: at a 10s interval checked every 10s each check
-// landed a few milliseconds before the file turned due — the wait starts before
-// the copy that resets the mtime — so every other one found nothing to do and
-// backups came every 20s. The cap is what still notices a backup deleted or
-// replaced underneath the bot.
-//
-// shutdown runs the stop before closeDB, the order the webhook server is drained
-// in and for the same reason: a copy in flight is reading the database.
+// running script, if set, after each copy. It returns how often it checks and
+// a function that stops it.
 func startBackup(path string, interval time.Duration, script string) (time.Duration, func()) {
     var every = backupCheck
     if interval < every { every = interval }
@@ -191,45 +146,18 @@ func startBackup(path string, interval time.Duration, script string) (time.Durat
     }
 }
 
-// roughly renders a wait in its largest whole unit, rounded — "2h", "35m",
-// "40s" — which is all a log line saying when the next backup comes needs. The
-// unit is picked after rounding, so 59m59s reads "1h" rather than "60m".
+// roughly renders a wait in its largest whole unit, rounded: "2h", "35m",
+// "40s".
 func roughly(d time.Duration) string {
     if d.Round(time.Minute) >= time.Hour { return fmt.Sprintf("%dh", d.Round(time.Hour)/time.Hour) }
     if d.Round(time.Second) >= time.Minute { return fmt.Sprintf("%dm", d.Round(time.Minute)/time.Minute) }
     return fmt.Sprintf("%ds", d.Round(time.Second)/time.Second)
 }
 
-// backup writes a consistent snapshot of the whole database to path, with
-// `VACUUM INTO`: SQLite builds the copy from a read transaction, so the bot keeps
-// serving while it writes, and what lands is a compacted database rather than a
-// byte copy — the free pages a deleted row left behind do not come along. (This
-// is where bbolt's tx.CopyFile was, and it is the same shape: a consistent read,
-// no writer blocked.)
-//
-// The copy lands on a temporary file that is then renamed into place, because
-// VACUUM INTO writes its destination directly — so failing partway (a full disk)
-// would otherwise leave a truncated file exactly where the last good backup was.
-// It also refuses a destination that exists, which the rename is what keeps true.
-//
-// VACUUM INTO refuses a destination that exists, so a temporary file left by
-// a run that died is cleared first — but only if it is a file. Anything else
-// there is something this did not put there, and removing it is not this
-// function's business; the copy then fails and the last good backup stands.
-//
-// run through sh so the flag can be either a plain path to an executable
-// script or an inline command; the backup's path is passed both ways so
-// either style can find it — as $1, and in the environment as BACKUP_FILE
-//
-// Give the script its own process group and kill the whole group on timeout.
-// Killing only the shell is not enough: anything it leaves running — a
-// backgrounded upload, a child that outlives it — inherits the output pipe,
-// and CombinedOutput blocks until every writer to that pipe is gone. So the
-// timeout would not actually free this goroutine, which is the one thing it
-// exists to do. WaitDelay then bounds the wait even if something survives the
-// signal. (Setpgid is unix-only; this bot targets Linux and macOS.)
-//
-// exited on its own first
+// backup writes a consistent snapshot of the database to path with VACUUM
+// INTO, through a temporary file renamed into place, then runs script through
+// sh with the path as $1 and BACKUP_FILE. A script over its timeout is killed
+// with its whole process group.
 func backup(path, script string, interval time.Duration) {
     if db == nil { return }
     var began = time.Now()

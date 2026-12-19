@@ -1,32 +1,8 @@
 // Package addrbal keeps what every address on the chain holds now, and so how
-// many addresses hold anything at all — the figure the Mini App's Blockchain
-// card shows.
-//
-// It is sharded the way the address index is, and for the same reason: a B-tree
-// pays a per-row cost that one row per address — some sixty million of them on
-// mainnet — would multiply. An address is the SHA-256 of its addrindex.Key, cut
-// to 8 bytes: the first 2 pick the shard, which is the row, and the other 6 are
-// stored in it beside the address's balance in satoshi. A row's value is the
-// packed run of its entries, 14 bytes each, sorted by those 6 bytes.
-//
-// **Two bytes, so 65 536 rows**, of about 870 entries each on mainnet, was
-// measured against three and four. Four puts nearly every address in a row of
-// its own and pays SQLite's row overhead per address — 43% larger, and slower at
-// every merge size. Three is 9% larger than two. Two makes a row a 12 KB value,
-// so a merge touching a few addresses in it rewrites all of it; but a merge of a
-// million addresses touches every row many times over, and so costs no more than
-// rewriting the table once, whatever it carries — which is what makes large
-// merges, and so a fast build, cheap.
-//
-// Keying by addrindex.Key rather than by script is what makes this a count of
-// addresses: an early coinbase paying `<pubkey> OP_CHECKSIG` and a later payment
-// to that key's P2PKH address land on one entry, the way the rest of the repo
-// reads them. A script with no address — an OP_RETURN, a bare multisig — is not
-// counted, and neither is what it holds.
-//
-// **An address whose balance reaches zero is removed**, and a row left with no
-// entries is deleted, so the table holds exactly the funded addresses and the
-// count is its entries.
+// many addresses hold anything. An address is an 8-byte hash of its
+// addrindex.Key: the first 2 bytes are the table's row and the rest an entry
+// in it beside the balance, the entries packed and sorted. An address whose
+// balance reaches zero is removed.
 package addrbal
 
 import "context"
@@ -47,46 +23,33 @@ import "bitnsbot/signals"
 
 var db *sql.DB
 
-// remainderLen is the part of an address's 8-byte hash stored in its entry; the
-// 2 bytes above it are the shard.
+// remainderLen is the part of an address's hash stored in its entry.
 const remainderLen = 6
 const remainderBits = 8 * remainderLen
 const remainderMask = 1<<remainderBits - 1
 
-// entryLen is one packed entry: the remainder, and the balance in satoshi.
+// entryLen is one packed entry: the remainder and the balance in satoshi.
 const entryLen = remainderLen + 8
 
-// confirmations is how far behind the tip the scan stays. A balance is a running
-// total, so a block scanned and then reorged away would stay counted for good —
-// its outputs paid and never spent, the replacement block's never seen. Six
-// blocks is an hour behind for a figure nobody reads to the block.
+// confirmations is how far behind the tip the scan stays, since a counted
+// block cannot be undone.
 const confirmations = 6
 
-// chunkSize is the most blocks one pass reads before it merges, and flushKeys the
-// most addresses it lets pile up first. The second bounds a merge's memory and
-// its write transaction: SQLite has one writer, and every other writer in the
-// bot — a /watch, the block cache — waits for this one's commit, busy_timeout at
-// most. A million addresses is where a merge touches every shard, so its cost
-// stops growing with its size; at mainnet's size it held the lock 3.5 s on the
-// Mac it was measured on. Package vars so tests shrink them.
+// chunkSize is the most blocks one pass reads before it merges, and flushKeys
+// the most addresses it gathers first.
 var chunkSize = 1000
 var flushKeys = 1_000_000
 
-// fetchers is how many blocks are read from the node at once. The merge needs
-// them in height order, since a flush is a cursor, so each height gets a slot and
-// the slots are read back in the order they were queued.
+// fetchers is how many blocks are read from the node at once.
 var fetchers = 4
 
-// count is how many addresses hold a balance, as of the cursor. It is loaded from
-// the table on the first pass and moved by each merge after that. caughtUp is
-// whether a pass has reached the tip, so the count is the chain's and not a share
-// of it.
+// count is how many addresses hold a balance as of the cursor, and caughtUp
+// whether a pass has reached the tip.
 var count atomic.Int64
 var loaded atomic.Bool
 var caughtUp atomic.Bool
 
-// Init stores the handle and creates the `addrbal` table when it is missing. The
-// scan's place is a row of the cursors table under cursors.AddrBal.
+// Init stores the handle and creates the addrbal table when it is missing.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -94,16 +57,13 @@ func Init(handle *sql.DB) error {
     return err
 }
 
-// Count is how many addresses hold a positive balance, and whether the scan has
-// caught up with the chain. Until it has, the number is only the part of the
-// chain the scan has read, which is not a figure to show as the whole.
+// Count is how many addresses hold a positive balance, and whether the scan
+// has caught up with the chain.
 func Count() (int64, bool) {
     return count.Load(), caughtUp.Load()
 }
 
-// Build walks the chain from the cursor to the current tip once and returns. It
-// is exported so a caller that wants one pass can have one — the bot itself goes
-// through Update, whose tip its caller has already fetched.
+// Build brings the balances up to the current tip once.
 func Build() error {
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
     defer cancel()
@@ -112,13 +72,8 @@ func Build() error {
     return Update(tip)
 }
 
-// Update walks the chain from the cursor to confirmations below tip once and
-// returns. A pass that fails leaves the cursor at its last merge, and the next
-// resumes there. A pass that merged something, or caught up for the first time,
-// fires signals.AddrBal, which is what the Blockchain card refreshes on.
-//
-// The count is loaded from the table the first time, which reads every row: the
-// entries are all there is to count, and a stored total could drift from them.
+// Update walks the chain from the cursor to confirmations below tip. It sends
+// signals.AddrBal when it merged something or caught up for the first time.
 func Update(tip int64) error {
     if db == nil { return errors.New("addrbal: not initialised (Init was not called)") }
     if !loaded.Load() {
@@ -150,18 +105,15 @@ type fetched struct {
     err   error
 }
 
-// move is one change to an address's balance: the address's 8-byte hash, and the
-// satoshi paid to it or spent from it.
+// move is one change to an address's balance: its hash and the satoshi added
+// or taken.
 type move struct {
     hash uint64
     sat  int64
 }
 
-// scan reads blocks from..to and merges them, whenever flushKeys addresses have
-// piled up and at the end. Several blocks are fetched at once and read back in
-// height order, so a merge always stops at a height with nothing above it
-// applied, and the cursor can be that height. Returning cancels the fetches still
-// running.
+// scan reads blocks from..to, several at once but in height order, and merges
+// them whenever flushKeys addresses are gathered and at the end.
 func scan(ctx context.Context, from, to int, prog *progress.Progress) error {
     var sctx, cancel = context.WithCancel(ctx)
     defer cancel()
@@ -211,10 +163,8 @@ func scan(ctx context.Context, from, to int, prog *progress.Progress) error {
     return nil
 }
 
-// moves is every balance change a block makes, for the addresses among its
-// scripts: what addrindex.Balances says, keyed by address hash. A zero amount
-// moves nothing and is left out. It runs on the fetching goroutine, so the
-// hashing is spread over the fetchers too.
+// moves is every balance change a block makes, for the scripts that have an
+// address.
 func moves(blk core.Block) []move {
     var out []move
     for _, p := range addrindex.Balances(blk) {
@@ -226,15 +176,8 @@ func moves(blk core.Block) []move {
     return out
 }
 
-// flush merges a pass's balance changes into the table and moves the cursor to
-// last, in one transaction: a merge that is written and a cursor that is not
-// would count those blocks twice. It returns how the number of funded addresses
-// changed.
-//
-// The addresses are merged in hash order, which is shard order, so each shard is
-// read and written once, and the B-tree is walked forwards rather than at random.
-// A change that nets to zero leaves the balance as it was and is skipped without
-// reading anything.
+// flush merges balance changes into the table and moves the cursor to last, in
+// one transaction. It returns how the number of funded addresses changed.
 func flush(deltas map[uint64]int64, last int) (int64, error) {
     var keys = make([]uint64, 0, len(deltas))
     for k, d := range deltas {
@@ -272,10 +215,9 @@ func flush(deltas map[uint64]int64, last int) (int64, error) {
     return change, tx.Commit()
 }
 
-// merge applies the changes for one shard's addresses — keys, sorted, all in that
-// shard — to its packed entries, and returns the new entries, still sorted, and
-// how many more funded addresses the shard holds. An address whose balance comes
-// to zero is left out, and one new to the shard is added.
+// merge applies the changes for keys, sorted and all in one shard, to its
+// packed entries. It returns the new entries and how many more addresses they
+// hold.
 func merge(data []byte, keys []uint64, deltas map[uint64]int64) ([]byte, int64) {
     var out = make([]byte, 0, len(data)+entryLen*len(keys))
     var change int64

@@ -19,10 +19,7 @@ import "bitnsbot/app"
 
 const testToken = "MAXTOKEN"
 
-// sign builds launch data as MAX does: every field but hash, sorted by key and
-// joined as key=value lines, signed under HMAC-SHA256 of the token keyed by
-// "WebAppData". It is written apart from valid, so the two cannot share a
-// mistake.
+// sign builds launch data signed as MAX does.
 func sign(token string, fields map[string]string) string {
     var secret = hmac.New(sha256.New, []byte("WebAppData"))
     secret.Write([]byte(token))
@@ -39,8 +36,7 @@ func sign(token string, fields map[string]string) string {
     return v.Encode()
 }
 
-// launch is launch data opened from the dialog chat with the bot, as MAX
-// documents it.
+// launch is launch data opened from the dialog chat with the bot.
 func launch(chat int64) string {
     return sign(testToken, map[string]string{
         "auth_date": strconv.FormatInt(time.Now().Unix(), 10),
@@ -75,7 +71,7 @@ func TestValidLaunchData(t *testing.T) {
     }
 }
 
-// Only a dialog names a chat a notification could be sent to.
+// Only a dialog names a chat.
 func TestChatOf(t *testing.T) {
     if got := chatOf(launch(376690654)); got != 376690654 { t.Errorf("dialog chat = %d", got) }
     var group = sign(testToken, map[string]string{"auth_date": "1", "chat": `{"id":5,"type":"CHAT"}`})
@@ -85,7 +81,7 @@ func TestChatOf(t *testing.T) {
 }
 
 // recorder is a fake app.Source that counts its calls and remembers what each
-// was asked, since a Source method has nothing translated to show.
+// was asked.
 type recorder struct {
     mu      sync.Mutex
     calls   map[string]int
@@ -177,8 +173,8 @@ func (r *recorder) SetAlias(chat int64, kind, id, alias string) (bool, error) {
     return true, nil
 }
 
-// serveApp starts the Mini App's routes against a fresh recorder, with an empty
-// cache so no test is served another's answers.
+// serveApp starts the Mini App's routes against a fresh recorder and an empty
+// cache.
 func serveApp(t *testing.T) (*recorder, *httptest.Server, chan struct{}) {
     t.Helper()
     cacheMu.Lock()
@@ -208,9 +204,7 @@ func request(t *testing.T, srv *httptest.Server, method, path, initData string, 
     return resp.StatusCode, string(b)
 }
 
-// The page carries no data, so it is served to anyone — the webview has to load
-// it before it can read the launch data — while every endpoint behind it wants
-// that data signed with this bot's token.
+// The page is served to anyone, and every endpoint needs signed launch data.
 func TestPageIsPublicAndDataIsNot(t *testing.T) {
     var _, srv, _ = serveApp(t)
     var code, body = request(t, srv, "GET", "/", "", nil)
@@ -225,8 +219,7 @@ func TestPageIsPublicAndDataIsNot(t *testing.T) {
     }
 }
 
-// Every endpoint answers the Source method's own value as JSON, and asks it
-// in Russian — the one language the MAX Mini App speaks.
+// Every endpoint answers the Source method's value as JSON, asked in Russian.
 func TestAPIAnswersInRussian(t *testing.T) {
     var r, srv, _ = serveApp(t)
     var ld = launch(1)
@@ -250,8 +243,7 @@ func TestAPIAnswersInRussian(t *testing.T) {
     if json.Unmarshal([]byte(body), &miner) != nil || miner.Chart == nil || miner.Chart.Name != "Foundry USA" { t.Errorf("miner page %s", body) }
 }
 
-// What a request names is checked before it reaches main: an edited URL gets a
-// 400, or the page's own default for a selection it does not know.
+// A malformed request gets a 400, or the default for an unknown selection.
 func TestAPIRefusesNonsense(t *testing.T) {
     var r, srv, _ = serveApp(t)
     var ld = launch(1)
@@ -264,9 +256,8 @@ func TestAPIRefusesNonsense(t *testing.T) {
     if r.count("addresses rich 0") != 1 || r.count("chart blocks month") != 1 { t.Errorf("calls %v", r.calls) }
 }
 
-// The watch button belongs on what the page turned out to be: a transaction or
-// an address, but not a block — even one asked for as a transaction, since a
-// block hash has a txid's shape — and not a page with nothing on it.
+// A transaction or an address has a watch button, a block or an empty page
+// does not.
 func TestDetailsCarryTheirWatchKind(t *testing.T) {
     var _, srv, _ = serveApp(t)
     var ld = launch(1)
@@ -284,10 +275,8 @@ func TestDetailsCarryTheirWatchKind(t *testing.T) {
     if i := get("/api/block?height=5"); i.Kind != "" { t.Errorf("block: %q", i.Kind) }
 }
 
-// An answer is served from memory until the event that moves it: a second
-// request asks main nothing, the card's own event drops it, and a new block
-// drops everything. What a new block put above the list, the mempool and the
-// watch list are never kept.
+// An answer is cached until the event that moves it. New blocks, the mempool
+// and the watch list are never cached.
 func TestCacheIsClearedByEvents(t *testing.T) {
     var r, srv, _ = serveApp(t)
     var ld = launch(1)
@@ -310,9 +299,8 @@ func TestCacheIsClearedByEvents(t *testing.T) {
     if r.count("fees") != 3 || r.count("block") != 2 { t.Fatalf("after a block %v", r.calls) }
 }
 
-// The watch list, the button and the alias are the reader's own: they act on
-// the dialog the app was opened from, and opened anywhere else there is no
-// chat to act on.
+// The watch endpoints act on the dialog the app was opened from and refuse
+// anything else.
 func TestWatchesActOnTheDialog(t *testing.T) {
     var r, srv, _ = serveApp(t)
     var ld = launch(376690654)
@@ -333,8 +321,7 @@ func TestWatchesActOnTheDialog(t *testing.T) {
     }
 }
 
-// An empty alias leaves the watch alone — Save on an empty field is how the
-// dialog is dismissed — and a long one is cut rather than refused.
+// An empty alias changes nothing, and a long one is cut.
 func TestAlias(t *testing.T) {
     var r, srv, _ = serveApp(t)
     var ld = launch(7)
@@ -349,8 +336,8 @@ func TestAlias(t *testing.T) {
     if len(r.aliases) != 1 || r.aliases[0] != "7 address bc1qx "+strings.Repeat("я", aliasMax) { t.Errorf("SetAlias got %q", r.aliases) }
 }
 
-// The stream carries event names and nothing else, needs no signature, and ends
-// when the server starts shutting down.
+// The stream carries event names only, needs no signature, and ends on
+// shutdown.
 func TestEventStream(t *testing.T) {
     var _, srv, closing = serveApp(t)
     var resp, err = http.Get(srv.URL + "/events")

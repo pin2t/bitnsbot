@@ -4,12 +4,8 @@ import "math"
 import "testing"
 import "bitnsbot/core"
 
-// The recommendation stage is a port of mempool.space's fee-api.ts, so it can be
-// checked exactly: feed it the projected blocks *they* published and it must
-// reproduce the recommendation they published at the same moment. Captured live
-// from /api/v1/fees/mempool-blocks and /api/v1/fees/recommended.
-//
-// their minimumFee was 1, i.e. a purge rate at or below 1 sat/vB
+// Projected blocks published by mempool.space give the recommendation it
+// published for them.
 func TestRecommendationMatchesMempoolSpace(t *testing.T) {
     var blocks = []projectedBlock{
         {vsize: 997962, medianFee: 3.011},
@@ -25,10 +21,8 @@ func TestRecommendationMatchesMempoolSpace(t *testing.T) {
     }
 }
 
-// Walking the same fixture by hand: block 0's median rounds up to 4; block 1
-// blends with that (1.197+4)/2 = 2.6 → 3; block 2's median of 0.49 is under the
-// 1 sat/vB floor, so it drops to the minimum. Pinned separately so a regression
-// says which stage broke.
+// Each tier's median is blended with the tier above and kept at or above the
+// minimum.
 func TestRecommendationTierBlending(t *testing.T) {
     var blocks = []projectedBlock{
         {vsize: 997962, medianFee: 3.011},
@@ -47,8 +41,7 @@ func TestRecommendationTierBlending(t *testing.T) {
     }
 }
 
-// An empty mempool has nothing to project from, so every tier is the node's own
-// purge rate rather than an error.
+// With an empty mempool every tier is the purge rate.
 func TestRecommendationEmptyMempool(t *testing.T) {
     var got = calculateRecommendedFee(nil, 0.00002)
     if got.fastest != 2 || got.minimum != 2 {
@@ -56,8 +49,7 @@ func TestRecommendationEmptyMempool(t *testing.T) {
     }
 }
 
-// A recommendation must never invert — paying for the next block cannot cost
-// less than waiting an hour, whatever the projected blocks look like.
+// A faster tier never costs less than a slower one.
 func TestRecommendationNeverInverts(t *testing.T) {
     var cases = [][]projectedBlock{
         {{vsize: 999000, medianFee: 1.0}, {vsize: 999000, medianFee: 50.0}, {vsize: 999000, medianFee: 90.0}, {vsize: 999000, medianFee: 5}},
@@ -72,8 +64,7 @@ func TestRecommendationNeverInverts(t *testing.T) {
     }
 }
 
-// A block under half full is not evidence of congestion, so its tier falls back
-// to the floor however expensive its contents look.
+// A block under half full gives the minimum rate.
 func TestHalfEmptyBlockIsNotCongestion(t *testing.T) {
     var quiet = projectedBlock{vsize: 400_000, medianFee: 75}
     if got := optimizeMedianFee(&quiet, nil, 0, 1); got != 1 {
@@ -81,14 +72,7 @@ func TestHalfEmptyBlockIsNotCongestion(t *testing.T) {
     }
 }
 
-// medianFeeOf is not the median transaction's rate: it is the weighted average
-// of the middle 0.25% of the block's *weight*. With a full block of uniform
-// transactions that lands on the rate at the halfway mark.
-//
-// 4000 transactions of 1000 weight each = 4M weight, exactly one full block.
-// Rates ascend 1..4000, so the middle by weight is around 2000.
-//
-// one transaction cannot have a meaningful middle
+// medianFeeOf averages the middle 0.25% of the block's weight.
 func TestMedianFeeOfSamplesTheMiddle(t *testing.T) {
     var txs []mempoolTx
     for i := 1; i <= 4000; i++ {
@@ -103,12 +87,7 @@ func TestMedianFeeOfSamplesTheMiddle(t *testing.T) {
     }
 }
 
-// Unused space counts as the cheapest part of the block, so a half-full block
-// samples the cheap end of its transactions rather than their middle — you
-// barely need to outbid anything to get into a block that is not full. The same
-// transactions packed into a full block sample their true middle instead.
-//
-// and a full block of the same shape samples its middle, far higher
+// A block's unused space counts as its cheapest part.
 func TestMedianFeeOfAccountsForEmptySpace(t *testing.T) {
     var half []mempoolTx
     for i := 1; i <= 2000; i++ {
@@ -126,14 +105,7 @@ func TestMedianFeeOfAccountsForEmptySpace(t *testing.T) {
     }
 }
 
-// Packing fills blocks highest-rate-first up to the weight limit, so the first
-// projected block holds the most valuable transactions.
-//
-// 8000 transactions of 1000 weight = 8M weight = two full blocks
-//
-// rate = i+1 sat/vB
-//
-// the expensive half goes in the first block, so its median must be higher
+// Blocks are packed highest rate first, up to the weight limit.
 func TestBuildProjectedBlocksPacksByRate(t *testing.T) {
     var entries = map[string]core.MempoolEntry{}
     for i := 0; i < 8000; i++ {
@@ -156,12 +128,7 @@ func TestBuildProjectedBlocksPacksByRate(t *testing.T) {
     }
 }
 
-// A transaction dragged in by a high-fee child is rated by the whole package,
-// not by its own cheap rate — otherwise CPFP would be invisible to the estimate.
-//
-// 1 sat/vB alone
-//
-// a child paying for both: 400 vB package, 20 000 sats
+// A transaction is rated by its whole ancestor package.
 func TestEffectiveRateUsesAncestorPackage(t *testing.T) {
     var cheapParent = core.MempoolEntry{Vsize: 200, Weight: 800}
     cheapParent.Fees.Base = 200 / 1e8
@@ -179,10 +146,7 @@ func TestEffectiveRateUsesAncestorPackage(t *testing.T) {
     }
 }
 
-// Nodes that omit weight (or entries with none) must not vanish from the
-// projection — vsize×4 is the right fallback.
-//
-// no Weight
+// An entry without a weight uses four times its vsize.
 func TestBuildProjectedBlocksFallsBackToVsize(t *testing.T) {
     var entries = map[string]core.MempoolEntry{}
     for i := 0; i < 10; i++ {

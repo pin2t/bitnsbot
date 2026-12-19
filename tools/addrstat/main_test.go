@@ -25,9 +25,7 @@ var scriptB = append([]byte{0x76, 0xa9, 20}, append(bytes.Repeat([]byte{0xb2}, 2
 var addrA = addrindex.Address(scriptA)
 var addrB = addrindex.Address(scriptB)
 
-// chain is a node of hand-built blocks answering the calls a build makes, as
-// getblock verbosity 3 reports them: an input per spent prevout, none for a
-// coinbase.
+// chain is a node of hand-built blocks answering the calls a build makes.
 type chain struct {
     tip    int
     blocks map[int]core.Block
@@ -68,18 +66,15 @@ func (c *chain) respond(method string, params []any) (any, error) {
     return nil, fmt.Errorf("unexpected call %s %v", method, params)
 }
 
-// times is how often block h has been asked for, read under the lock the
-// server's handlers write it under: a handler for a request its client gave up
-// on may still be running.
+// times is how often block h has been asked for.
 func (c *chain) times(h int) int {
     c.mu.Lock()
     defer c.mu.Unlock()
     return c.asked[h]
 }
 
-// fixture pays addrA 50 BTC in block 1, then spends it in block 2: 30 BTC to
-// addrB and 19.9999 back to addrA, leaving 10 000 sat in fees. The tip is block
-// 7, so a build stops at block 2, five below it.
+// fixture pays addrA 50 BTC in block 1, and in block 2 spends it: 30 BTC to
+// addrB, 19.9999 back to addrA and the rest in fees. Its tip is block 7.
 func fixture() *chain {
     var pay = func(script []byte, sat int64) core.Payment { return core.Payment{Script: script, Sat: sat} }
     return &chain{tip: 7, blocks: map[int]core.Block{
@@ -92,16 +87,15 @@ func fixture() *chain {
     }}
 }
 
-// noWait makes a retry immediate for the rest of the test.
+// noWait makes retries immediate for the rest of the test.
 func noWait(t *testing.T) {
     var saved = retryDelay
     retryDelay = time.Millisecond
     t.Cleanup(func() { retryDelay = saved })
 }
 
-// setup serves c, opens a fresh database through the tool's own openDB and
-// returns options pointing at both, the way the command line would, with the
-// handle. Range files go beside the database, the default.
+// setup serves c, opens a fresh database and returns options for both, with
+// the handle.
 func setup(t *testing.T, c *chain) (*options, *sql.DB) {
     t.Helper()
     var server = coretest.Server(t, c.respond)
@@ -113,9 +107,7 @@ func setup(t *testing.T, c *chain) (*options, *sql.DB) {
     return &options{db: path, rows: 100_000_000, url: server.URL, user: "testuser", pass: "testpass"}, handle
 }
 
-// busy is a chain of tip+1 blocks, each paying one of thirteen addresses 1000
-// sat and addrA its own height, and spending 7 sat from addrB — so the same
-// addresses recur across every range a small -rows cuts it into.
+// busy is a chain of tip+1 blocks in which the same few addresses recur.
 func busy(tip int) *chain {
     var c = &chain{tip: tip, blocks: map[int]core.Block{}}
     for h := 0; h <= tip; h++ {
@@ -128,10 +120,8 @@ func busy(tip int) *chain {
     return c
 }
 
-// matchesUpdate checks that what a build left for addrA, addrB and one of the
-// thirteen is what the bot's own one-at-a-time Update writes over blocks 0..to of
-// the same chain, in a database of its own — one given an empty row for each of
-// the three, since Update follows only the addresses addrstat already holds.
+// matchesUpdate checks that a build left what addrstat.Update writes over
+// blocks 0..to of the same chain.
 func matchesUpdate(t *testing.T, c *chain, to int) {
     t.Helper()
     var built = map[string]addrstat.Stat{}
@@ -151,7 +141,7 @@ func matchesUpdate(t *testing.T, c *chain, to int) {
     }
 }
 
-// rangeFiles is what the range-file pattern matches in dir, by name.
+// rangeFiles is the names of the range files in dir.
 func rangeFiles(t *testing.T, dir string) []string {
     t.Helper()
     var entries, err = os.ReadDir(dir)
@@ -163,9 +153,8 @@ func rangeFiles(t *testing.T, dir string) []string {
     return names
 }
 
-// A build writes its range file, installs it — the cursor moved, the ranking
-// indexes built again after the bulk insert, the range file gone — and query
-// reads the result.
+// A build installs its range file, moves the cursor and builds the indexes,
+// and query reads the result.
 func TestBuildThenQuery(t *testing.T) {
     var c = fixture()
     var opt, handle = setup(t, c)
@@ -197,9 +186,8 @@ func TestBuildThenQuery(t *testing.T) {
     if !strings.Contains(out.String(), "5 blocks ahead") { t.Errorf("the answer does not say it stands five behind:\n%s", out.String()) }
 }
 
-// A block that fails a few times is retried and counted; one that fails every
-// try is reported, skipped and stepped over, and the build reaches the tip less
-// five regardless.
+// A failed block is retried, and one that fails every try is skipped and
+// reported.
 func TestBuildRetriesAndSkips(t *testing.T) {
     noWait(t)
     var c = fixture()
@@ -218,11 +206,8 @@ func TestBuildRetriesAndSkips(t *testing.T) {
     }
 }
 
-// Many blocks on many workers, cut into range files of a few addresses each and
-// merged two at a time, install exactly what the bot's own one-at-a-time Update
-// writes — into an empty table the first time and onto the rows already there
-// the second — and the second build resumes at the cursor rather than counting a
-// block twice.
+// A build over many range files gives what Update writes, into an empty table
+// and onto existing rows.
 func TestBuildMatchesUpdate(t *testing.T) {
     var saved = workers
     t.Cleanup(func() { workers = saved })
@@ -243,9 +228,8 @@ func TestBuildMatchesUpdate(t *testing.T) {
     matchesUpdate(t, c, 200)
 }
 
-// A build stopped partway writes what it had applied to a range file, and the
-// next build carries on after it — reading none of those blocks again — merges
-// the two and ends with what Update writes.
+// A stopped build writes what it had read, and the next one carries on after
+// it.
 func TestStoppedBuildCarriesOn(t *testing.T) {
     var saved = workers
     t.Cleanup(func() { workers = saved })
@@ -274,8 +258,7 @@ func TestStoppedBuildCarriesOn(t *testing.T) {
     matchesUpdate(t, c, 200)
 }
 
-// A build refuses range files that do not run on from the cursor, rather than
-// counting blocks it cannot account for.
+// A build refuses range files that do not follow on from the cursor.
 func TestBuildRefusesAGap(t *testing.T) {
     var opt, handle = setup(t, fixture())
     if err := os.WriteFile(filepath.Join(filepath.Dir(opt.db), "range000001..000002.db"), nil, 0o644); err != nil { t.Fatal(err) }
@@ -283,9 +266,8 @@ func TestBuildRefusesAGap(t *testing.T) {
     if err == nil || !strings.Contains(err.Error(), "does not start at block 0") { t.Errorf("a gap before the range files: %v", err) }
 }
 
-// Listing the range files deletes what a stopped run left behind — a temporary
-// file and the inputs of a merge whose result is in place — and refuses two
-// files that overlap otherwise.
+// Listing the range files deletes a stopped run's leftovers and refuses
+// overlapping files.
 func TestRangesClearsLeftovers(t *testing.T) {
     var dir = t.TempDir()
     for _, name := range []string{"range000000..000009.db", "range000000..000004.db", "range000005..000009.db",
@@ -304,9 +286,7 @@ func TestRangesClearsLeftovers(t *testing.T) {
     if _, err := ranges(dir); err == nil || !strings.Contains(err.Error(), "overlap") { t.Errorf("overlapping range files: %v", err) }
 }
 
-// The in-memory stage has 64 KB pages, which is what keeps a hundred million
-// rows near 10 GB of memory rather than 19: a DSN pragma that did not apply would
-// fall back to 4 KB pages with no error at all.
+// The in-memory stage has 64 KB pages.
 func TestStageUsesLargePages(t *testing.T) {
     var s, err = newStage(0)
     if err != nil { t.Fatal(err) }

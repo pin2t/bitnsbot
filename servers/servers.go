@@ -1,14 +1,8 @@
-// Package servers is every HTTP server the bot listens with — the two webhooks
-// and the two Mini Apps — kept by address, so several can listen on one IP and
-// port and be told apart by the host a request names. A listen address written
-// https:// is served over TLS here, with the certificate the client's SNI asks
-// for, which is what lets the bot face the network itself with only DNS in
-// front of it; one written plain or http:// is plain HTTP, for a proxy or a
-// tunnel that holds the TLS.
-//
-// The first server on an address binds it, a later one joins it, and the last
-// one shut down closes it. Two on one address must each name a host, and the
-// same one at most once, since the host is all a request can be routed by.
+// Package servers runs every HTTP server the bot listens with. Several can
+// share one address, told apart by the host a request names, and an https://
+// address is served over TLS with the certificate the client's SNI asks for.
+// The first server on an address binds it and the last one shut down closes
+// it.
 package servers
 
 import "context"
@@ -30,23 +24,20 @@ type Options struct {
     // Listen is host:port, or http://host:port, for plain HTTP, and
     // https://host:port for HTTPS served here.
     Listen string
-    // Host is the host name the server answers: its requests are routed by
-    // the Host header, and over TLS its certificate is chosen by SNI. Empty
-    // answers every host, which only a server alone on its address may.
+    // Host is the host name the server answers. Empty answers every host,
+    // which only a server alone on its address may.
     Host string
-    // Cert and Key are the PEM files of the certificate an https:// address
-    // serves, and are needed by one. A file rewritten in place — a renewal —
-    // is read again at the next handshake.
+    // Cert and Key are the PEM files an https:// address needs. They are read
+    // again when they change.
     Cert string
     Key  string
     // OnShutdown runs as Shutdown begins, before it waits for the requests in
-    // flight: what ends a stream that would otherwise hold it open.
+    // flight.
     OnShutdown func()
 }
 
 // Server is one server Serve started: a handler on an address, for a host.
-// Every server on one address holds the same listening socket and
-// http.Server, which the first of them bound, and is kept under the same key.
+// Servers on one address share its socket, http.Server and key.
 type Server struct {
     opt     Options
     host    string
@@ -61,8 +52,8 @@ type Server struct {
     active  sync.WaitGroup
 }
 
-// cert is a certificate and key pair read from files, and when each was last
-// changed, so a renewal is noticed.
+// cert is a certificate and key pair read from files, and when each last
+// changed.
 type cert struct {
     certFile string
     keyFile  string
@@ -75,14 +66,12 @@ type cert struct {
 // mu guards servers.
 var mu sync.RWMutex
 
-// servers is every server started, by the address it shares: the address as
-// Listen wrote it, or for one asking for port 0 the address bound, so each
-// such Serve has a port, and a key, of its own.
+// servers is every running server, by the address it shares. One on port 0 is
+// under the address it was bound to.
 var servers = map[string][]*Server{}
 
 // parse splits a listen address into whether it is HTTPS and the address to
-// bind. Anything but http:// and https:// is refused rather than read as a
-// host, and so is a path after the port.
+// bind. Other schemes and paths are refused.
 func parse(listen string) (bool, string, error) {
     var secure = false
     var addr = listen
@@ -99,9 +88,8 @@ func parse(listen string) (bool, string, error) {
     return secure, addr, nil
 }
 
-// valid checks one server's options on their own: an address that parses,
-// a certificate and key for HTTPS, and none for plain HTTP, where they would
-// be silently unused.
+// valid checks one server's options: an address that parses, with a
+// certificate and key for HTTPS and none for plain HTTP.
 func valid(opt Options) error {
     var secure, _, err = parse(opt.Listen)
     if err != nil { return fmt.Errorf("%s: %w", opt.Name, err) }
@@ -110,8 +98,8 @@ func valid(opt Options) error {
     return nil
 }
 
-// conflict checks two servers on one address against each other. Port 0
-// shares nothing, each bind picking a port of its own.
+// conflict checks two servers on one address against each other: the same
+// scheme, and a different host each. Port 0 is never shared.
 func conflict(addr string, a, b Options) error {
     if _, port, _ := net.SplitHostPort(addr); port == "0" { return nil }
     var aSecure, _, _ = parse(a.Listen)
@@ -122,9 +110,8 @@ func conflict(addr string, a, b Options) error {
     return nil
 }
 
-// Check validates servers before any is started, the way Serve would one at a
-// time: each on its own, and each against every one before it on the same
-// address. An empty Listen is a server that will not start, and is skipped.
+// Check validates the options of servers that will run together. One with an
+// empty Listen is skipped.
 func Check(opts ...Options) error {
     var seen = map[string][]Options{}
     for _, opt := range opts {
@@ -140,8 +127,7 @@ func Check(opts ...Options) error {
 }
 
 // Serve starts h on opt.Listen for opt.Host, binding the address if no server
-// has yet, so an address in use is an error here rather than later. An HTTPS
-// certificate is read now, so a bad one is too.
+// has yet. It fails when the address or the certificate cannot be used.
 func Serve(opt Options, h http.Handler) (*Server, error) {
     if err := valid(opt); err != nil { return nil, err }
     var secure, addr, _ = parse(opt.Listen)
@@ -175,19 +161,17 @@ func Serve(opt Options, h http.Handler) (*Server, error) {
     return s, nil
 }
 
-// logListening says where s now answers, which an operator reads to confirm
-// the address, the scheme and the host all came out as meant.
+// logListening logs where s now answers.
 func (s *Server) logListening() {
     var where = s.opt.Listen
     if s.host != "" { where += " for " + s.host }
     logging.Status("%s listening on %s", s.opt.Name, where)
 }
 
-// Addr is the address s is bound to: the port picked, when Listen asked for 0.
+// Addr is the address s is bound to.
 func (s *Server) Addr() string { return s.ln.Addr().String() }
 
-// serve hands a request to s's handler, counting it in flight, unless s has
-// begun shutting down.
+// serve hands a request to s's handler, unless s is shutting down.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
     s.mu.Lock()
     if s.closed {
@@ -202,9 +186,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // Shutdown stops s taking requests, runs OnShutdown, and waits for the
-// requests in flight, or for ctx. The last server on an address closes the
-// socket with it, and waits for its connections as http.Server.Shutdown
-// does; the others leave it serving the rest. A second call does nothing.
+// requests in flight or for ctx. The last server on an address closes it. A
+// second call does nothing.
 func (s *Server) Shutdown(ctx context.Context) error {
     s.mu.Lock()
     if s.closed {
@@ -229,8 +212,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
     return errors.Join(errs...)
 }
 
-// remove takes s off its address and reports whether it was the last there,
-// in which case the address is forgotten too, so a later Serve binds it anew.
+// remove takes s off its address and reports whether it was the last there.
 func (s *Server) remove() bool {
     mu.Lock()
     defer mu.Unlock()
@@ -249,9 +231,8 @@ func (s *Server) remove() bool {
     return true
 }
 
-// listen accepts connections until the socket is shut down. Failing any
-// other way leaves every server on the address deaf, so it is fatal — under
-// systemd, a restart.
+// listen accepts connections until the socket is shut down. Any other failure
+// is fatal.
 func (s *Server) listen() {
     var err error
     if s.secure {
@@ -262,9 +243,8 @@ func (s *Server) listen() {
     if err != nil && !errors.Is(err, http.ErrServerClosed) { logging.Fatal("listening on %s: %v", s.key, err) }
 }
 
-// dispatch routes a request on s's address to the server for the host it
-// names. A host no server there answers is 421 Misdirected Request: the
-// connection reached the right address for some other name.
+// dispatch routes a request to the server for the host it names, or answers
+// 421 when there is none.
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
     var to = s.route(hostname(r.Host))
     if to == nil {
@@ -274,8 +254,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
     to.serve(w, r)
 }
 
-// route is the server on s's address answering host: the one naming it, or
-// one naming none.
+// route is the server on s's address answering host, or nil.
 func (s *Server) route(host string) *Server {
     mu.RLock()
     defer mu.RUnlock()
@@ -292,9 +271,7 @@ func hostname(host string) string {
 }
 
 // certificate is the certificate for the name a client's SNI asks for. A
-// server alone on its address serves its own whatever the name, so a client
-// that sends none still gets a handshake; with several, only a name one of
-// them answers does.
+// server alone on its address serves its own whatever the name.
 func (s *Server) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
     var c = s.certFor(hostname(hello.ServerName))
     if c == nil { return nil, fmt.Errorf("no certificate for %q on %s", hello.ServerName, s.key) }
@@ -313,19 +290,15 @@ func (s *Server) certFor(name string) *cert {
     return nil
 }
 
-// loadCert reads a certificate and key pair, failing now on one that will not.
+// loadCert reads a certificate and key pair.
 func loadCert(certFile, keyFile string) (*cert, error) {
     var c = &cert{certFile: certFile, keyFile: keyFile}
     if _, err := c.get(); err != nil { return nil, err }
     return c, nil
 }
 
-// get is the certificate, read again when either file has changed since it
-// last was — a renewal written over them is served from the next handshake on,
-// with no restart. A pair that will not read keeps the one already loaded, so
-// a renewal caught half-written serves the old certificate rather than failing
-// handshakes, and its changed times are kept so it is not read again until a
-// file changes once more.
+// get is the certificate, read again when either file has changed. A changed
+// pair that will not read keeps the one already loaded.
 func (c *cert) get() (*tls.Certificate, error) {
     c.mu.Lock()
     defer c.mu.Unlock()

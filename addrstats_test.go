@@ -3,16 +3,8 @@ package main
 import "testing"
 import "bitnsbot/core"
 
-// addressStats sums an address's history from resolved transactions. Under Core
-// a confirmed transaction carries its own fee and its inputs' prevouts, so both
-// the spending side and the fee read straight off it — no prevout fetching and
-// no separate fee derivation, unlike the btcd path this replaces.
-//
-// received 1.0 BTC on 2015-01-01
-//
-// spent 1.0 on 2016-01-01: 0.9 out plus 0.0999 change back, fee 0.0001
-//
-// only the transaction the address actually spends from contributes a fee
+// addressStats sums an address's history from resolved transactions. Only the
+// transactions the address spends from add to its fees.
 func TestAddressStats(t *testing.T) {
     var addr = "addresswithhistory"
     var txs = []*core.Transaction{

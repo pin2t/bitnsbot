@@ -6,35 +6,19 @@ import "encoding/binary"
 import "math/bits"
 import "strings"
 
-// This file is the one place that knows how an address is written, the same way
-// build.go is the one place that knows how a block is. It turns a scriptPubKey
-// into the address it pays (Address), and an address back into the payload a
-// script carries it as (Decode) — so a scan that reads Core's files needs no node
-// to ask, which was the last thing tying tools/addrindex's passes to the RPC
-// interface, and is what lets the bot's address statistics match a script against
-// a set of addresses without encoding one.
-//
-// Everything here is fully specified and pinned against published vectors: the
-// base58 alphabet and checksum, BIP-173's bech32 for witness v0, BIP-350's
-// bech32m for v1 and later, and RIPEMD-160 for the one case that needs to hash a
-// public key itself.
+// Address encoding and decoding: a scriptPubKey to the address it pays
+// (Address), and an address back to the key a script is matched by (Decode).
+// It covers base58check, bech32 and bech32m, for mainnet.
 
 const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-// mainnet version bytes and the human-readable part its bech32 addresses carry.
+// The mainnet version bytes and bech32 human-readable part.
 const p2pkhVersion = 0x00
 const p2shVersion = 0x05
 const hrp = "bc"
 
-// Address returns the address a scriptPubKey pays to, or "" when it pays
-// to none — an OP_RETURN, a bare multisig, anything nonstandard. These are the
-// same forms Core's decodescript reports an address for.
-//
-// P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
-//
-// P2SH: OP_HASH160 <20> OP_EQUAL
-//
-// P2PK: <pubkey> OP_CHECKSIG — no hash in the script, so the key is hashed
+// Address returns the address a scriptPubKey pays to, or "" when it pays to
+// none. A P2PK script gives the P2PKH address of its key.
 func Address(script []byte) string {
     switch {
     case len(script) == 25 && script[0] == 0x76 && script[1] == 0xa9 && script[2] == 20 &&
@@ -53,12 +37,7 @@ func Address(script []byte) string {
     return ""
 }
 
-// witness recognises a witness program: a version opcode followed by a single
-// push of 2 to 40 bytes, and nothing else.
-//
-// OP_1 .. OP_16
-//
-// v0 is only ever a 20-byte key hash or a 32-byte script hash
+// witness splits a witness program script into its version and program.
 func witness(script []byte) (version byte, program []byte, ok bool) {
     if len(script) < 4 || len(script) > 42 { return 0, nil, false }
     var op = script[0]
@@ -76,9 +55,8 @@ func witness(script []byte) (version byte, program []byte, ok bool) {
     return version, script[2:], true
 }
 
-// base58Check encodes a version byte and payload the way a legacy address is
-// written: the four-byte double-SHA-256 checksum appended, then base58, with one
-// leading '1' per leading zero byte.
+// base58Check encodes a version byte and payload as a legacy address, with its
+// checksum.
 func base58Check(version byte, payload []byte) string {
     var full = make([]byte, 0, 1+len(payload)+4)
     full = append(full, version)
@@ -89,9 +67,7 @@ func base58Check(version byte, payload []byte) string {
     return base58(full)
 }
 
-// long division of the whole number by 58, which is what the encoding is
-//
-// a leading zero byte is not a digit but a character in its own right
+// base58 encodes b in base58, each leading zero byte as a '1'.
 func base58(b []byte) string {
     var digits = []byte{0}
     for _, c := range b {
@@ -119,9 +95,8 @@ func base58(b []byte) string {
 
 const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
-// segwit encodes a witness program as bech32 (version 0) or bech32m (version 1
-// and later), which is the split BIP-350 introduced after the original scheme
-// was found to have an insertion weakness.
+// segwit encodes a witness program as bech32 for version 0 and bech32m for
+// later ones.
 func segwit(version byte, program []byte) string {
     var data = append([]byte{version}, convertBits(program, 8, 5, true)...)
     var constant = 1
@@ -132,8 +107,7 @@ func segwit(version byte, program []byte) string {
     return out
 }
 
-// convertBits regroups a byte string into 5-bit groups, which is the alphabet
-// bech32 spells addresses in.
+// convertBits regroups data from groups of from bits into groups of to bits.
 func convertBits(data []byte, from, to uint, pad bool) []byte {
     var acc, bits uint
     var out []byte
@@ -180,33 +154,23 @@ func polymod(values []byte) int {
     return chk
 }
 
-// Hash160 is RIPEMD-160 of SHA-256, which is how a public key becomes the 20
-// bytes an address carries.
+// Hash160 is RIPEMD-160 of SHA-256, the hash of a public key in an address.
 func Hash160(b []byte) []byte {
     var sum = sha256.Sum256(b)
     return ripemd160(sum[:])
 }
 
-// The lookup key a script and an address are matched by: one byte naming the
-// form, then the payload the address carries — a 20-byte hash for the legacy
-// forms, the witness program for the rest. Key reads it straight out of a
-// script, Decode out of an address, and they agree by construction.
-//
-// Matching this way rather than by the address text is what makes scanning the
-// chain for a set of addresses affordable. Encoding a script to its address
-// measures 278 ns for P2PKH, 1.1 µs for segwit and 1.7 µs for taproot, and the
-// chain has some six billion outputs and spent prevouts to put through it —
-// hours of pure encoding. Key is a handful of byte comparisons and a slice.
+// The form bytes of a lookup key: one byte naming the form, followed by the
+// payload the address carries. Key reads such a key from a script and Decode
+// from an address.
 const keyP2PKH = 0x00
 const keyP2SH = 0x05
 
-// witness forms are named by their version with the high bit set, which cannot
-// collide with the two legacy version bytes above.
+// keyWitness is the form byte of a witness version, with the high bit set.
 func keyWitness(version byte) byte { return 0x80 | version }
 
-// Key is the lookup key for a scriptPubKey, or ok=false when the script pays to
-// no address at all. P2PK is the one form that costs a hash — the script carries
-// a public key rather than its hash — and it is confined to the early chain.
+// Key is the lookup key for a scriptPubKey. ok is false when the script pays
+// to no address.
 func Key(script []byte) (string, bool) {
     switch {
     case len(script) == 25 && script[0] == 0x76 && script[1] == 0xa9 && script[2] == 20 &&
@@ -225,11 +189,8 @@ func Key(script []byte) (string, bool) {
     return "", false
 }
 
-// Decode turns an address back into the key a script matching it would have, and
-// names its form. It is Address's inverse for every form Address produces, which
-// TestAddressRoundTrip pins: a P2PK script reads as the P2PKH address of its key,
-// so the two meet on the same key and a P2PK output is counted for that address
-// rather than missed.
+// Decode turns an address into the lookup key of a script paying it, and names
+// its form.
 func Decode(addr string) (key string, kind string, ok bool) {
     if strings.HasPrefix(addr, hrp+"1") || strings.HasPrefix(addr, strings.ToUpper(hrp)+"1") {
         var version, program, vok = decodeSegwit(strings.ToLower(addr))
@@ -279,10 +240,8 @@ func base58Decode(s string) ([]byte, bool) {
     return out, true
 }
 
-// decodeSegwit is segwit's inverse: it checks the checksum against the constant
-// the version calls for — bech32 for v0, bech32m for v1 and later, the split
-// BIP-350 introduced — so an address in the wrong scheme is rejected rather than
-// silently accepted as another program.
+// decodeSegwit decodes a bech32 or bech32m address, whichever its version
+// calls for, and checks its checksum.
 func decodeSegwit(addr string) (version byte, program []byte, ok bool) {
     var sep = strings.LastIndexByte(addr, '1')
     if sep < 0 || addr[:sep] != hrp || len(addr) < sep+8 { return 0, nil, false }
@@ -304,11 +263,7 @@ func decodeSegwit(addr string) (version byte, program []byte, ok bool) {
     return version, program, true
 }
 
-// RIPEMD-160, hand-rolled because Go's standard library does not carry it and
-// the only maintained implementation is in golang.org/x/crypto, which would be a
-// fourth dependency for one hash. It is needed for exactly one case — turning a
-// bare public key into the 20 bytes a P2PK output's address is written from —
-// and is pinned against the published vectors in the tests.
+// RIPEMD-160, which the standard library does not have.
 
 // the message word each round reads, in the left and right lines
 var rmdLeft = [80]int{
@@ -347,8 +302,7 @@ var rmdShiftRight = [80]uint{
 var rmdKLeft = [5]uint32{0x00000000, 0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xa953fd4e}
 var rmdKRight = [5]uint32{0x50a28be6, 0x5c4dd124, 0x6d703ef3, 0x7a6d76e9, 0x00000000}
 
-// rmdF is the round function for each group of sixteen; the right line runs them
-// in the opposite order.
+// rmdF is the round function for each group of sixteen rounds.
 func rmdF(group int, x, y, z uint32) uint32 {
     switch group {
     case 0:
@@ -364,10 +318,7 @@ func rmdF(group int, x, y, z uint32) uint32 {
     }
 }
 
-// the same padding MD5 and SHA-1 use: a 1 bit, zeros, then the length in
-// bits as a little-endian 64-bit count
-//
-// the two lines are combined across the state, not into it
+// ripemd160 is the RIPEMD-160 hash of msg.
 func ripemd160(msg []byte) []byte {
     var h = [5]uint32{0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0}
     var padded = make([]byte, 0, len(msg)+72)

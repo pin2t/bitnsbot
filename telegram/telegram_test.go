@@ -14,8 +14,8 @@ import "time"
 import "bitnsbot/app"
 import "bitnsbot/servers"
 
-// fakeAPI stands in for the Bot API server, recording each method called and
-// its decoded body, and answering every call ok.
+// fakeAPI stands in for the Bot API, recording each request and answering it
+// ok.
 type fakeAPI struct {
     mu      sync.Mutex
     methods []string
@@ -66,11 +66,8 @@ func postUpdate(t *testing.T, h http.HandlerFunc, secret, update string) int {
     return rec.Code
 }
 
-// A message reaches Message with its chat, the sender named by username, else
-// first name, else "unknown", and their client's language. A tapped button is
-// answered before anything else and then reaches Callback; one with no message
-// or no data is answered and goes no further. Each handler is given the update
-// exactly as it was posted.
+// Each update reaches its handler with its chat, sender, language and body. A
+// tapped button is acknowledged first.
 func TestWebhookRoutesUpdates(t *testing.T) {
     var f = &fakeAPI{}
     var c = &called{}
@@ -110,9 +107,7 @@ func TestWebhookChecksSecret(t *testing.T) {
     if rec.Code != http.StatusMethodNotAllowed { t.Fatalf("GET answered %d", rec.Code) }
 }
 
-// Send posts HTML with link previews off, and the ids as an inline keyboard two
-// to a row, each labelled with the shortened id and carrying the full one as
-// its callback_data. A message with no ids carries no keyboard.
+// Ids become buttons, two to a row, and a message without ids has no keyboard.
 func TestSendButtons(t *testing.T) {
     var f = &fakeAPI{}
     if err := Start(Options{Token: "T", APIBaseURL: f.server(t).URL}); err != nil { t.Fatal(err) }
@@ -128,9 +123,8 @@ func TestSendButtons(t *testing.T) {
     if _, ok := f.bodies[1]["reply_markup"]; ok { t.Fatalf("a message with no ids got a keyboard: %v", f.bodies[1]) }
 }
 
-// Start registers the webhook with its secret, publishes each language's menu
-// in a fixed order, and serves updates on Server.Listen at WebhookURL's path until
-// Shutdown. Registering with no URL would remove the webhook, so it is refused.
+// Start registers the webhook and the menus, and serves updates until
+// Shutdown. Registering without a URL is refused.
 func TestStartRegistersAndServes(t *testing.T) {
     var f = &fakeAPI{}
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -158,9 +152,7 @@ func TestStartRegistersAndServes(t *testing.T) {
     if err := Start(Options{Token: "T", APIBaseURL: f.server(t).URL, Register: true}); err == nil { t.Fatal("registered a webhook with no URL") }
 }
 
-// The webhook and the Mini App can share one address, each answering its own
-// host: an update reaches the webhook by its host, the page by the app's, and
-// neither host reaches the other's routes.
+// The webhook and the Mini App can share an address, each under its own host.
 func TestStartSharesAnAddressByHost(t *testing.T) {
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
     if err != nil { t.Fatal(err) }
@@ -190,9 +182,7 @@ func TestStartSharesAnAddressByHost(t *testing.T) {
     if code := do(http.MethodGet, "hook.example.org", "/", ""); code == http.StatusOK { t.Fatal("the webhook's host reached the app") }
 }
 
-// Start serves the Mini App on AppServer.Listen from the data App supplies, and
-// registers it for what app.Notify announces: an event reaches a page's open
-// stream. Shutdown stops it along with the webhook.
+// Start serves the Mini App and passes it the events app.Notify announces.
 func TestStartServesTheMiniApp(t *testing.T) {
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
     if err != nil { t.Fatal(err) }

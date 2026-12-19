@@ -18,65 +18,43 @@ import "bitnsbot/logging"
 import "bitnsbot/servers"
 import "bitnsbot/lru"
 
-// page is the whole MAX Mini App: one HTML file whose script renders every tab
-// in the browser with React and MAX UI, both loaded from a CDN, and fetches its
-// data from the JSON endpoints below. It carries no data of its own, so it is
-// served to anyone without a signature — the webview has to load it before any
-// script can read the launch data at all.
+// page is the whole MAX Mini App: one HTML file that renders in the browser
+// with React and MAX UI and fetches its data from the JSON endpoints. It
+// carries no data, so it needs no signature.
 //
 //go:embed app.html
 var page []byte
 
-// lang is the one language the MAX Mini App speaks. The page's own words are
-// Russian, and every Source method that renders words is asked in it too, so
-// a details row reads the same as the labels around it.
+// lang is the one language the MAX Mini App speaks.
 const lang = "ru"
 
-// initHeader carries the launch data MAX signs — window.WebApp.initData — on
-// every request the page makes, the way X-Telegram-Init-Data does in the
-// Telegram Mini App.
+// initHeader carries the launch data MAX signs, on every request the page
+// makes.
 const initHeader = "X-Max-Init-Data"
 
-// initDataTTL bounds how old MAX's signed launch data may be. A valid signature
-// is otherwise valid forever, so a payload lifted from a log would keep
-// working; a var so tests can shrink it.
+// initDataTTL bounds how old the signed launch data may be.
 var initDataTTL = 24 * time.Hour
 
-// keepAlive is how often the event stream emits a comment line, so a proxy does
-// not drop the connection between two cache refreshes.
+// keepAlive is how often the event stream emits a comment line.
 var keepAlive = 30 * time.Second
 
-// cacheTTL is the longest an answer is served from memory, the Telegram Mini
-// App's figure. notify clears what an event makes stale sooner; this covers
-// what moves without one.
+// cacheTTL is the longest an answer is served from memory.
 var cacheTTL = 10 * time.Minute
 
-// cached bounds how many answers are kept: the three cards, batches of the two
-// lists as a reader scrolls, and the details pages opened from them.
+// cached bounds how many answers are kept.
 const cached = 64
 
 var cacheMu sync.Mutex
 
-// cache holds marshalled answers keyed by request URI. Every answer in it is the
-// same for every reader — the page has one language and nothing per-user goes
-// in here — so one copy serves everyone. The watch list, a watch's state and
-// the mempool are never cached: the first two are per-user, the last moves
-// every few seconds.
+// cache holds marshalled answers by request URI. Only answers that are the
+// same for every reader go in it.
 var cache = lru.New[string, []byte](cached)
 
 var subsMu sync.Mutex
 var subs = map[chan string]struct{}{}
 
-// notify tells every open page that a card's data changed, so it fetches the new
-// figures. Start registers it with app.Listen, so it hears every event
-// app.Notify announces, after the throttling, just as the Telegram Mini App
-// does — the two show the same changes at the same time.
-//
-// What the event makes stale is dropped before it goes out, or a page reacting
-// to it would be handed the copy it was told to replace. A new block moves the
-// block list, every details page and the miner charts, so it clears everything.
-//
-// Sends are non-blocking: a slow page must not stall the caller.
+// notify drops the cached answers an event makes stale and then tells every
+// open page. It never blocks.
 func notify(event string) {
     cacheMu.Lock()
     switch event {
@@ -96,11 +74,8 @@ func notify(event string) {
     }
 }
 
-// events is the event stream. It carries event names only — never data — which
-// is what lets it go without a signature: EventSource cannot set a header. The
-// page answers an event with an ordinary signed fetch.
-//
-// closing is what ends the stream when the server is shutting down.
+// events is the event stream. It carries event names only, so it needs no
+// signature. closing ends it when the server shuts down.
 func events(w http.ResponseWriter, r *http.Request, closing <-chan struct{}) {
     var rc = http.NewResponseController(w)
     w.Header().Set("Content-Type", "text/event-stream")
@@ -136,9 +111,8 @@ func events(w http.ResponseWriter, r *http.Request, closing <-chan struct{}) {
     }
 }
 
-// serve answers with load's result as JSON, from the cache when it holds a fresh
-// copy. load runs outside cacheMu, since it reaches into main's Options
-// functions and their locks; two concurrent misses just marshal twice.
+// serve answers with load's result as JSON, from the cache when it holds a
+// fresh copy.
 func serve(w http.ResponseWriter, r *http.Request, load func() any) {
     var key = r.URL.RequestURI()
     cacheMu.Lock()
@@ -160,7 +134,7 @@ func serve(w http.ResponseWriter, r *http.Request, load func() any) {
     write(w, b)
 }
 
-// fresh answers with v as JSON, never from the cache and never into it.
+// fresh answers with v as JSON, bypassing the cache.
 func fresh(w http.ResponseWriter, r *http.Request, v any) {
     var b, err = json.Marshal(v)
     if err != nil {
@@ -177,10 +151,7 @@ func write(w http.ResponseWriter, b []byte) {
     w.Write(b)
 }
 
-// requireInitData rejects anything without a currently valid signature on the
-// launch data MAX hands the Mini App, and is the only thing standing between
-// these endpoints and anyone who knows the URL. The secret depends on the token
-// alone, so it is computed once, when the handler is built.
+// requireInitData rejects requests without validly signed launch data.
 func requireInitData(token string, h http.HandlerFunc) http.HandlerFunc {
     var mac = hmac.New(sha256.New, []byte("WebAppData"))
     mac.Write([]byte(token))
@@ -195,12 +166,9 @@ func requireInitData(token string, h http.HandlerFunc) http.HandlerFunc {
     }
 }
 
-// valid checks launch data the way MAX's documentation lays it out: every
-// parameter present exactly once, hash among them; the rest sorted by key,
-// joined as key=value lines and signed with HMAC-SHA256 under secret — which is
-// HMAC-SHA256 of the bot token keyed by the literal "WebAppData", the scheme
-// Telegram's Mini Apps use. A signature is otherwise valid forever, so
-// auth_date must be within initDataTTL of now.
+// valid checks launch data: every parameter present once, and the rest, sorted
+// and joined, signed with HMAC-SHA256 under secret. auth_date must be within
+// initDataTTL of now.
 func valid(secret []byte, initData string, now time.Time) bool {
     var v, err = url.ParseQuery(initData)
     if err != nil || len(v["hash"]) != 1 { return false }
@@ -221,13 +189,8 @@ func valid(secret []byte, initData string, now time.Time) bool {
     return terr == nil && now.Sub(time.Unix(ts, 0)) <= initDataTTL
 }
 
-// chatOf is the chat a watch made from the Mini App is filed under: the dialog
-// with the bot it was opened from, which MAX signs into the launch data as
-// chat. That is the chat id the bot's own /watch files a watch under, and the
-// one a notification is sent to, so the app and the chat share one watch list.
-// Opened anywhere but a dialog — a group, a channel, or with no chat at all —
-// there is no such chat, and 0 says so. Meaningful only on launch data
-// requireInitData has accepted.
+// chatOf is the dialog with the bot the Mini App was opened from, or 0 when it
+// was opened anywhere else. Call it only on data requireInitData accepted.
 func chatOf(initData string) int64 {
     var v, err = url.ParseQuery(initData)
     if err != nil { return 0 }
@@ -242,18 +205,15 @@ func chatOf(initData string) int64 {
 // watchable reports whether a page can be watched: an address or a transaction.
 func watchable(kind string) bool { return kind == "address" || kind == "tx" }
 
-// details finishes a details page the way the Telegram Mini App does. The URL
-// says what was asked for and the page what came back, and they differ for a
-// block hash: it has a txid's shape, so it is asked for as a transaction, and
-// main resolves it to the block. The watch button follows what the page turned
-// out to be, so a block never carries one.
+// details finishes a details page, giving it a watch button when what came
+// back can be watched.
 func details(info app.Info, kind, id string) app.Info {
     if info.Kind == "" { info.Kind, info.Id = kind, id }
     if !info.OK || !watchable(info.Kind) { info.Kind, info.Id = "", "" }
     return info
 }
 
-// isHex64 is the shape of a txid or a block hash.
+// isHex64 reports whether s has the shape of a txid or a block hash.
 func isHex64(s string) bool {
     if len(s) != 64 { return false }
     for _, c := range s {
@@ -270,9 +230,8 @@ func number(r *http.Request, name string, def int64) int64 {
     return n
 }
 
-// addrKind, chartData and chartPeriod are the selections a request names. Each
-// arrives in a URL a user can edit, so anything unrecognised becomes what the
-// page opens on.
+// addrKind, chartData and chartPeriod are the selections a request names, the
+// default for anything unrecognised.
 func addrKind(r *http.Request) string {
     switch k := r.URL.Query().Get("kind"); k {
     case "active", "abandoned":
@@ -294,26 +253,18 @@ func chartPeriod(r *http.Request) string {
     return "month"
 }
 
-// aliasMax bounds the name a watch can be given from the app, in runes, as the
-// Telegram Mini App does.
+// aliasMax bounds a watch's alias, in runes.
 const aliasMax = 64
 
 // watchState is what the watch button shows: whether the reader watches the
-// page, and whether setting it failed, so the button can say so rather than
-// claim a state the store does not have.
+// page, and whether setting it failed.
 type watchState struct {
     On    bool
     Error bool
 }
 
-// startApp serves the MAX Mini App where opt says and returns the server, so
-// Shutdown can drain it before the caller closes anything it depends on. token
-// is the MAX bot token, used only to verify the launch data. Bound to localhost,
-// a tunnel in front faces the network, as with the Telegram Mini App; given an
-// https:// address and a host, it serves TLS itself.
-//
-// Shutdown runs OnShutdown before it starts waiting, so the open event streams
-// end instead of holding it open until the deadline.
+// startApp serves the MAX Mini App where opt says and returns the server.
+// token verifies the launch data.
 func startApp(opt servers.Options, token string, src app.Source) (*servers.Server, error) {
     var closing = make(chan struct{})
     opt.Name = "MAX mini app"
@@ -321,31 +272,10 @@ func startApp(opt servers.Options, token string, src app.Source) (*servers.Serve
     return servers.Serve(opt, routes(token, src, closing))
 }
 
-// routes is the Mini App's handler. The data comes from src, the same methods
-// the Telegram Mini App renders from, asked in Russian. Every endpoint under
-// /api/ answers JSON and needs signed launch data; the page and the event
-// stream need none. closing ends the event streams. Every request is logged
-// through app.Log, always in the one language the app speaks.
-//
-// The block list: the newest batch, the next one below a height as the reader
-// scrolls, or what a new block put above the top one. That last is never
-// cached — it is keyed by a height that moves with every block.
-//
-// A details page. A 64-hex id goes to the transaction endpoint whatever it
-// is, and main shows a block hash as its block.
-//
-// The miner page carries its chart, opened on blocks over the last month.
-//
-// The mempool page, or what an open one prepends: after is the sequence number
-// the page has seen up to, absent for the whole page.
-//
-// The watch list, the watch button and the alias are the reader's own, so
-// they are answered for the dialog the app was opened from and never cached.
-// The desired state rides in the request rather than being toggled, so a
-// stale button cannot flip a watch the reader did not mean to touch.
-//
-// An empty alias leaves the watch alone, since Save on an empty field is how
-// a reader dismisses the dialog; a long one is cut rather than refused.
+// routes is the Mini App's handler: the page and the event stream, which need
+// no signature, and the JSON endpoints under /api/, which need signed launch
+// data. Per-user answers, the mempool and new blocks are never cached. closing
+// ends the event streams.
 func routes(token string, src app.Source, closing <-chan struct{}) http.Handler {
     var mux = http.NewServeMux()
     mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

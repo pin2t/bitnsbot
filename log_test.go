@@ -40,9 +40,7 @@ func TestMessageLogging(t *testing.T) {
     }
 }
 
-// A logged message is one line of plain text: tags dropped, entities decoded,
-// line breaks made spaces, and cut after 120 characters — characters, so 121
-// Cyrillic letters are cut after the 120th.
+// A logged message is one line of plain text, cut after 120 characters.
 func TestLogText(t *testing.T) {
     var cases = []struct{ in, want string }{
         {"Block #100\n\n<pre>Hash:  0000\r\nTime:  now</pre>", "Block #100  Hash:  0000 Time:  now"},
@@ -93,11 +91,8 @@ func TestLoggingLevels(t *testing.T) {
     }
 }
 
-// A NET or DB message longer than 150 characters is cut to 150 and "...", a
-// message of exactly 150 is logged whole, and the count is of characters, not
-// bytes — 151 Cyrillic letters are 302 bytes and still cut after the 150th
-// letter. A DB message is also put on one line, since a query is written across
-// several, and collapsed before it is cut.
+// A NET or DB message is cut after 150 characters, and a DB one is put on one
+// line first.
 func TestLoggingTruncates(t *testing.T) {
     var buf bytes.Buffer
     log.SetOutput(&buf)

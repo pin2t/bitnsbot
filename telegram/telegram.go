@@ -1,19 +1,6 @@
-// Package telegram is everything the bot does on Telegram: the Bot API client,
-// the webhook that receives updates, the command menu, and the Mini App — a web
-// page Telegram opens in its in-app webview, rendered as HTML fragments that
-// HTMX swaps into the page.
-//
-// Start is the one way in. Running a command is package main's business, so
-// the webhook hands each update to the handlers main passes in Options, the
-// Mini App reads its chain data through the app.Source in it, and main replies
-// through Send. The package holds the process's one Bot API
-// connection in package variables, the way core holds its one node.
-//
-// The bot usually runs behind a self-hosted telegram-bot-api server on
-// localhost, which owns the HTTPS conversation with Telegram, so the webhook
-// server is plain HTTP; given an https:// address it serves TLS itself, through
-// the servers package, which is also what lets the webhook and the Mini App
-// share one address under different hosts.
+// Package telegram is the bot on Telegram: the Bot API client, the webhook,
+// the command menu and the Mini App. Start sets it up with the handlers
+// updates are passed to, Send posts a message, and Shutdown stops its servers.
 package telegram
 
 import "bytes"
@@ -33,8 +20,7 @@ import "bitnsbot/app"
 import "bitnsbot/logging"
 import "bitnsbot/servers"
 
-// Platform is what a watch made on Telegram is filed under, and what keeps a
-// Telegram chat apart from a MAX chat that happens to share its number.
+// Platform is the name Telegram chats and watches are filed under.
 const Platform = "tg"
 
 // Command is one entry of the menu Telegram shows beside the input field.
@@ -43,51 +29,38 @@ type Command struct {
     Description string `json:"description"`
 }
 
-// Options is what Start needs. The handlers take the platform first, so main
-// hands Telegram and MAX the very same functions; name is who sent the update,
-// for the log, and lang their client's language_code, empty when Telegram sent
-// none.
+// Options is what Start needs. Each handler gets the platform, the chat, the
+// sender's name and language, and the update's body.
 type Options struct {
-    // Token authenticates every Bot API call. It travels in the request URL,
-    // so no URL is ever logged.
+    // Token authenticates every Bot API call. It is part of the request URL,
+    // so URLs are never logged.
     Token string
     // APIBaseURL is the Bot API server called.
     APIBaseURL string
-    // Server is where the webhook listens — the address, and over HTTPS the
-    // host and certificate (see servers.Options); an empty Listen starts none.
-    // Its Name is set here.
+    // Server is where the webhook listens. An empty Listen starts none.
     Server servers.Options
-    // WebhookURL is the URL registered with setWebhook, and its path the one
-    // the webhook server accepts updates on ("/" when it has none).
+    // WebhookURL is registered with Telegram. Its path is the one updates are
+    // accepted on.
     WebhookURL string
-    // Secret, when set, is registered with the webhook and then checked
-    // against X-Telegram-Bot-Api-Secret-Token on every update — the only
-    // thing stopping an arbitrary POST being taken for Telegram.
+    // Secret, when set, is registered with the webhook and checked on every
+    // update.
     Secret string
-    // Register calls setWebhook and publishes Menus. setMyCommands is global
-    // to the bot token, so a second instance that must not touch the live
-    // bot's Telegram-side state leaves both alone.
+    // Register registers the webhook and publishes Menus. Both are global to
+    // the bot token.
     Register bool
-    // Menus is the command menu per language_code. Telegram falls back to the
-    // list registered without one, so "" is the default.
+    // Menus is the command menu per language code, "" being the default.
     Menus map[string][]Command
-    // Message is a message somebody typed: a command, or the argument a bare
-    // command asked for. body is the whole update, as it arrived; every handler
-    // gets it.
+    // Message handles a message somebody typed.
     Message func(platform string, chat int64, name, text, lang string, body []byte)
-    // Callback is a tapped inline-keyboard button, data the full id it carried.
+    // Callback handles a tapped button. data is the id it carried.
     Callback func(platform string, chat int64, name, data, lang string, body []byte)
-    // AppServer is where the Mini App listens, as Server is the webhook's; an
-    // empty Listen starts none. Bound to localhost, a tunnel in front faces the
-    // network; an https:// address with a host faces it directly.
+    // AppServer is where the Mini App listens. An empty Listen starts none.
     AppServer servers.Options
-    // App is the chain data the Mini App renders. The launch data Telegram
-    // signs for it is verified with Token.
+    // App is the chain data the Mini App renders.
     App app.Source
 }
 
-// mu guards token, baseURL, server and appSrv: Start sets them while a notifier
-// left over from an earlier start, in the tests, may still be sending.
+// mu guards token, baseURL, server and appSrv.
 var mu sync.Mutex
 
 // token authenticates every Bot API call; empty until Start.
@@ -96,23 +69,16 @@ var token string
 // baseURL is the Bot API server called.
 var baseURL string
 
-// server and appSrv are the webhook server and the Mini App Start started, nil
-// for one it did not.
+// server and appSrv are the webhook and Mini App servers, nil when not
+// started.
 var server *servers.Server
 var appSrv *servers.Server
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
-// Start sets the token and the server every call goes to, registers the
-// webhook and the menu when asked to, serves the webhook on Listen, and starts
-// the Mini App on AppListen. A menu that fails to register is logged and
-// skipped — the bot works fine without one — and every other failure is
-// returned. An empty WebhookURL would remove the webhook rather than set one,
-// so registering without one is refused. The menu goes up one list per
-// language, in a fixed order.
-//
-// The Mini App hears of every change app.Notify announces, the moment the MAX
-// one does.
+// Start sets the token and the API, registers the webhook and the menus when
+// asked to, serves the webhook, and starts the Mini App. A menu that fails to
+// register is only logged.
 func Start(opt Options) error {
     mu.Lock()
     token, baseURL = opt.Token, strings.TrimRight(opt.APIBaseURL, "/")
@@ -168,9 +134,8 @@ func Start(opt Options) error {
     return nil
 }
 
-// Shutdown drains the webhook server and then the Mini App, waiting for the
-// requests in flight, so a caller can close what they use once it returns. A
-// server Start did not start is skipped.
+// Shutdown stops the webhook server and then the Mini App, waiting for
+// requests in flight.
 func Shutdown(ctx context.Context) error {
     mu.Lock()
     var hook, mini = server, appSrv
@@ -186,16 +151,8 @@ func Shutdown(ctx context.Context) error {
     return errors.Join(errs...)
 }
 
-// Send posts an HTML message to a chat, with one inline-keyboard button per id,
-// two to a row, each labelled with the shortened id as the text shows it and
-// carrying the full id as its callback_data.
-//
-// Buttons rather than links in the text, because Telegram does not parse
-// entities inside <pre> — and the aligned field blocks every reply uses are
-// <pre>. A button sits outside the text entirely, so the alignment survives.
-// Telegram caps callback_data at 64 bytes, which a txid hits exactly, so the id
-// travels bare: no type prefix, and a tap simply runs /info on it, which
-// classifies it anyway. Choosing which ids get a button is the caller's.
+// Send posts an HTML message to a chat, with a button per id, two to a row,
+// labelled with the shortened id and carrying the full one.
 func Send(ctx context.Context, chat int64, text string, ids []string) error {
     var payload = map[string]any{"chat_id": chat, "text": text, "parse_mode": "HTML",
         "link_preview_options": map[string]any{"is_disabled": true}}
@@ -213,16 +170,15 @@ func Send(ctx context.Context, chat int64, text string, ids []string) error {
     return err
 }
 
-// short is an id as the bot's messages print it: the first and last six
-// characters, for anything longer than fifteen.
+// short is an id as messages print it: the first and last six characters when
+// it is longer than fifteen.
 func short(s string) string {
     if len(s) <= 15 { return s }
     return s[:6] + "..." + s[len(s)-6:]
 }
 
-// call sends one Bot API request, and fails before Start has set a token. The
-// token is in the URL, so the URL is never logged, and the setWebhook body
-// carries the secret, so it is left out too.
+// call sends one Bot API request. The URL carries the token and the setWebhook
+// body the secret, so neither is logged.
 func call(ctx context.Context, method string, payload any) (json.RawMessage, error) {
     mu.Lock()
     var url = fmt.Sprintf("%s/bot%s/%s", baseURL, token, method)
@@ -266,8 +222,8 @@ type update struct {
     CallbackQuery *callbackQuery `json:"callback_query"`
 }
 
-// callbackQuery arrives when a user taps an inline-keyboard button. Data carries
-// whatever was put in the button's callback_data — here, the full id to look up.
+// callbackQuery is a tapped inline-keyboard button. Data is the full id to
+// look up.
 type callbackQuery struct {
     ID      string   `json:"id"`
     From    *user    `json:"from"`
@@ -291,8 +247,7 @@ type user struct {
     LanguageCode string `json:"language_code"`
 }
 
-// name is what the user is called in the log: their username, else their first
-// name, else "unknown" — which is also what an update with no user is.
+// name is the user's username or first name, or "unknown".
 func (u *user) name() string {
     if u == nil { return "unknown" }
     if u.Username != "" { return u.Username }
@@ -300,7 +255,7 @@ func (u *user) name() string {
     return "unknown"
 }
 
-// lang is the user's client language, empty for an update with no user.
+// lang is the user's client language, or "".
 func (u *user) lang() string {
     if u == nil { return "" }
     return u.LanguageCode
@@ -311,10 +266,8 @@ type chat struct {
     Type string `json:"type"`
 }
 
-// webhook receives Telegram updates. When a secret is set, every request must
-// carry it, compared in constant time. A tapped button is acknowledged before
-// anything else — Telegram leaves it spinning until the query is answered — and
-// then handed to Callback; a message is handed to Message.
+// webhook receives Telegram updates, checks the secret when one is set, and
+// hands each to its handler in opt. A tapped button is acknowledged first.
 func webhook(opt Options) http.HandlerFunc {
     return func(w http.ResponseWriter, r *http.Request) {
         if r.Method != http.MethodPost {
