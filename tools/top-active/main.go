@@ -144,15 +144,8 @@ type addrCount struct {
 	count int
 }
 
-// address → tx count (cached)
-//
-// web status page
-//
-// progress reporter: prints every 5 seconds until progressDone is closed
-//
-// address → scriptHex
-//
-// release lock during I/O-bound Lookup
+// main counts each address once on a pool of workers and prints the busiest. A
+// web page shows its progress.
 func main() {
 	flag.Parse()
 	if _, err := os.Stat(*dbPath); err != nil {

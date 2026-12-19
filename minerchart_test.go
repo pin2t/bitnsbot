@@ -7,8 +7,7 @@ import "time"
 import "bitnsbot/blocks"
 import "bitnsbot/app"
 
-// chartDB opens a database holding the given blocks, each a height, a time, the
-// pool that mined it and the difficulty it was mined at.
+// chartDB opens a database holding the given blocks.
 func chartDB(t *testing.T, infos ...blocks.Info) {
     if err := openTestDB(filepath.Join(t.TempDir(), "chart.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -19,7 +18,7 @@ func chartDB(t *testing.T, infos ...blocks.Info) {
     }
 }
 
-// at is a block of the test's own: the fields the chart reads, and nothing else.
+// at is a block with only the fields the chart reads.
 func at(height int64, when time.Time, miner string, difficulty float64) blocks.Info {
     return blocks.Info{Height: height, Hash: strconv.FormatInt(height, 16), Time: when.Unix(), Miner: miner,
         Difficulty: difficulty}
@@ -29,7 +28,7 @@ func utc(year int, month time.Month, day, hour, min, sec int) time.Time {
     return time.Date(year, month, day, hour, min, sec, 0, time.UTC)
 }
 
-// A Wednesday afternoon, so a week has started and a month has not ended.
+// chartNow is a Wednesday afternoon in the middle of a month.
 var chartNow = utc(2026, time.September, 16, 15, 30, 0)
 
 func values(c app.Chart) []string {
@@ -38,17 +37,8 @@ func values(c app.Chart) []string {
     return out
 }
 
-// A month is the last thirty UTC days, today the last of them, and a bar counts
-// what the pool mined that day — nothing of another pool's, nothing from before
-// the first day, and a block stamped a little ahead of now in today's.
-//
-// the day before the first
-//
-// the first moment of the first
-//
-// an hour ahead of now
-//
-// the scale holds the peak of 3 at a round 4, and the bars are shares of it
+// A month is the last thirty UTC days, and each bar counts the pool's blocks
+// that day.
 func TestMinerChartCountsByDay(t *testing.T) {
     chartDB(t,
         at(1, utc(2026, time.August, 17, 23, 59, 59), "Foundry USA", 1e14),
@@ -87,19 +77,8 @@ func TestMinerChartCountsByDay(t *testing.T) {
     }
 }
 
-// Consumption is the pool's share of each bucket's blocks — unattributed ones
-// counted, since somebody mined them — at the difficulty its own blocks carried.
-// The figures are worked from the formula here rather than through
-// miners.Consumption, so the two cannot drift together.
-//
-// one block's worth of a network at 1e14: 1e14 × 2^32 hashes a 600s block,
-// at 1e-11 J a hash, in GW
-//
-// 2 of 4 blocks, at 1.5e14 on average
-//
-// 1 of 4 blocks at 1e14
-//
-// the whole month is one share: 3 of 8 blocks, at 4e14 / 3 on average
+// Consumption is the pool's share of all blocks in each bucket, at the average
+// difficulty of its own.
 func TestMinerChartConsumptionIsTheShareOfEachBucket(t *testing.T) {
     chartDB(t,
         at(1, utc(2026, time.September, 15, 1, 0, 0), "Foundry USA", 1e14),
@@ -131,14 +110,8 @@ func TestMinerChartConsumptionIsTheShareOfEachBucket(t *testing.T) {
     }
 }
 
-// A quarter is thirteen weeks starting on a Monday, the running one last; a year
-// is twelve calendar months, the running one last.
-//
-// before the year's first month
-//
-// the Sunday before the quarter
-//
-// a week that straddles the new year names both years
+// A quarter is thirteen weeks starting on Mondays, and a year twelve calendar
+// months.
 func TestMinerChartWeeksAndMonths(t *testing.T) {
     chartDB(t,
         at(1, utc(2025, time.September, 30, 23, 59, 59), "F2Pool", 1e14),
@@ -174,8 +147,7 @@ func TestMinerChartWeeksAndMonths(t *testing.T) {
     }
 }
 
-// Russian declines a month after a day differently from one standing alone, so a
-// day reads "20 мая" and a month "май".
+// Russian uses different month forms with a day and alone.
 func TestMinerChartIsTranslated(t *testing.T) {
     var may = utc(2026, time.May, 20, 12, 0, 0)
     chartDB(t, at(1, may, "AntPool", 1e14))
@@ -195,11 +167,8 @@ func TestMinerChartIsTranslated(t *testing.T) {
     }
 }
 
-// A table with no block in the period is a collector that has not got there, not
-// a pool that mined nothing — so the chart says it has nothing rather than
-// drawing zeroes.
-//
-// while a period that has blocks, none of them the pool's, is zeroes as fact
+// A period with no blocks at all gives no chart, and one without the pool's
+// blocks gives zeroes.
 func TestMinerChartWithNoBlocksInThePeriod(t *testing.T) {
     chartDB(t, at(1, utc(2020, time.January, 1, 0, 0, 0), "AntPool", 1e14))
     for _, period := range []string{"month", "quarter", "year"} {

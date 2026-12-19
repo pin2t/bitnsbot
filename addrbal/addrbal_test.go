@@ -19,8 +19,8 @@ import "bitnsbot/core/coretest"
 import "bitnsbot/cursors"
 import "bitnsbot/signals"
 
-// Scripts of each form an address can take, and two that are no address: a
-// public key paid directly, which is its P2PKH address, and an OP_RETURN.
+// Scripts of each address form, and one with no address. The bare public key
+// pays its P2PKH address.
 var scriptA = append([]byte{0x00, 20}, bytes.Repeat([]byte{0xa1}, 20)...)
 var scriptB = append([]byte{0x76, 0xa9, 20}, append(bytes.Repeat([]byte{0xb2}, 20), 0x88, 0xac)...)
 var scriptC = append([]byte{0x51, 32}, bytes.Repeat([]byte{0xc3}, 32)...)
@@ -31,10 +31,8 @@ var opReturn = []byte{0x6a, 0x04, 0xde, 0xad, 0xbe, 0xef}
 
 func pay(script []byte, sat int64) core.Payment { return core.Payment{Script: script, Sat: sat} }
 
-// chain is a node holding blocks, served over RPC the way a real one serves them.
-// A height with no block is an empty one, every getblock is recorded in fetched,
-// and a getblock for fail is refused. The blocks are fetched several at a time,
-// so what is recorded is behind a lock.
+// chain is a node holding blocks, a missing height being an empty one. It
+// records every getblock in fetched and refuses the one for fail.
 type chain struct {
     mu      sync.Mutex
     tip     int
@@ -71,9 +69,8 @@ func (c *chain) respond(method string, params []any) (any, error) {
     return nil, fmt.Errorf("unexpected method %s", method)
 }
 
-// open gives the package a fresh database and forgets the count, with the chunk
-// and flush bounds restored when the test ends. The pause between chunks is off,
-// since several tests read in chunks of two blocks.
+// open gives the package a fresh database and forgets the count, with no pause
+// between chunks.
 func open(t *testing.T, c *chain) {
     var handle, err = sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "addrbal.db"))
     if err != nil { t.Fatal(err) }
@@ -110,10 +107,9 @@ func place(t *testing.T) int64 {
     return h
 }
 
-// firstChain pays A and B, has A pay C with change back to itself and burn some
-// to an OP_RETURN, then empties B into the P2PKH address of a key an earlier
-// coinbase paid directly. Five blocks mined on top are inside the confirmations
-// the scan leaves alone, and the sixth is not.
+// firstChain pays A and B, has A pay C and burn some, then empties B into the
+// P2PKH address of a key paid directly before. The last blocks are inside the
+// confirmations.
 func firstChain() *chain {
     return &chain{tip: 3 + confirmations, fail: -1, blocks: map[int][]core.Tx{
         0: {{Outputs: []core.Payment{pay(scriptA, 50_0000_0000)}}},
@@ -126,10 +122,8 @@ func firstChain() *chain {
     }}
 }
 
-// A pass counts the addresses holding something and nothing else: B, emptied,
-// is gone; the OP_RETURN is no address; a key paid both directly and to its
-// P2PKH address is one address holding both; and block 4, inside the
-// confirmations, is not read.
+// Only addresses holding something are counted, and blocks inside the
+// confirmations are not read.
 func TestBuildCountsFundedAddresses(t *testing.T) {
     var c = firstChain()
     open(t, c)
@@ -156,10 +150,8 @@ func TestBuildCountsFundedAddresses(t *testing.T) {
     }
 }
 
-// Merging a block at a time, the way a pass does once flushKeys addresses have
-// piled up, comes to the same balances as merging them all at once; a second
-// pass reads only the new blocks; and a shard whose last address is emptied is
-// deleted rather than kept as an empty row.
+// Merging a block at a time gives the same balances as merging all at once,
+// and a second pass reads only the new blocks.
 func TestBuildFlushesAndResumes(t *testing.T) {
     var c = firstChain()
     open(t, c)
@@ -186,7 +178,7 @@ func TestBuildFlushesAndResumes(t *testing.T) {
     }
 }
 
-// A restart counts what the table holds, rather than starting from zero.
+// After a restart the count is loaded from the table.
 func TestBuildLoadsTheCount(t *testing.T) {
     open(t, firstChain())
     if err := Build(); err != nil { t.Fatal(err) }
@@ -202,8 +194,7 @@ func TestBuildLoadsTheCount(t *testing.T) {
     }
 }
 
-// A block the node will not serve stops the pass at the last merge: the cursor
-// stays there, the count is what was merged, and the pass has not caught up.
+// A block that cannot be read stops the pass at the last merge, not caught up.
 func TestBuildStopsAtAFailedBlock(t *testing.T) {
     var c = firstChain()
     c.fail = 3
@@ -218,8 +209,7 @@ func TestBuildStopsAtAFailedBlock(t *testing.T) {
     }
 }
 
-// merge keeps a shard's entries sorted, adds an address new to it wherever it
-// falls, moves a balance, and drops one that comes to zero.
+// merge keeps entries sorted while adding, changing and dropping them.
 func TestMergeKeepsEntriesSorted(t *testing.T) {
     var entry = func(rem uint64, sat int64) []byte {
         var e = binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint16(nil, uint16(rem>>32)), uint32(rem))
@@ -239,9 +229,8 @@ func TestMergeKeepsEntriesSorted(t *testing.T) {
     }
 }
 
-// The Blockchain card refreshes on signals.AddrBal, so a pass sends it when it
-// first catches up — a restart with nothing new to read included — and when it
-// merges a block, and an idle pass after that sends nothing.
+// A pass signals when it first catches up and when it merges a block, and not
+// when idle.
 func TestBuildSignalsTheCount(t *testing.T) {
     var c = firstChain()
     open(t, c)

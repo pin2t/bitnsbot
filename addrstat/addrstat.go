@@ -1,31 +1,10 @@
-// Package addrstat keeps on-chain statistics for every funded address, so /info
-// and the Mini App answer for one without resolving its history per request —
-// the busiest address on the chain holds millions of transactions, where the
-// live path caps at ten thousand and marks the answer with a "+". The three
-// ranked lists the Addresses tab shows are three readings of the same records.
+// Package addrstat keeps on-chain statistics per address: balance, totals,
+// fees, transaction count and activity dates. The addrstat table holds them as
+// of the scan's cursor, and recaddrstat what each newer block moved; every
+// read combines the two.
 //
-// Two tables. addrstat, keyed by address, holds one row each — the statistics as
-// of the scan's cursor. recaddrstat, keyed by address and block, holds what each
-// block above the cursor moved, one row per address the block touched: the scan
-// is staged, block readers writing there and an aggregator folding the oldest of
-// them into addrstat while keeping the newest `recent` blocks apart, so a block a
-// reorg disconnects can still be taken out (see Rollback). Every read combines the
-// two tables. The cursor is addrstat's alone: recaddrstat's blocks say for
-// themselves which heights they hold.
-//
-// **This is the keep-up path**: the bot reads one block at a time, in height
-// order. A first build from genesis is tools/addrstat's job, which reads blocks
-// on several goroutines and merges each straight into addrstat through Merge,
-// staging nothing, and leaves the cursor a few blocks below the tip for Update to
-// carry on from.
-//
-// **The keep-up path follows the addresses addrstat already holds**, and adds
-// none: a block's movements are staged only for addresses with a row, and a
-// fold only updates rows — it inserts none and deletes none, an address whose
-// balance has reached zero included, so its history is whole however often it
-// is emptied and paid again. Which addresses there are is the pre-build's to
-// say; an address the chain first pays after it is not followed until a build
-// covers it.
+// Update keeps the statistics current for the addresses the table already
+// holds and adds none. tools/addrstat builds the table in the first place.
 package addrstat
 
 import "context"
@@ -43,28 +22,19 @@ import "bitnsbot/signals"
 
 var db *sql.DB
 
-// recent is how many of the newest blocks below the tip Update leaves in
-// recaddrstat rather than folding into addrstat — the depth of reorg Rollback can
-// undo. A package var so tests can lower it.
+// recent is how many of the newest blocks stay staged in recaddrstat, and so
+// how deep a reorg Rollback can undo.
 var recent = 10
 
-// roundBlocks is how many heights one round of Update reads, counted from the
-// one after the cursor: the staged blocks a round leaves behind are
-// bounded by it, since the cursor moves only between rounds. A package var so
-// tests shrink it.
+// roundBlocks is how many heights one round of Update reads before it folds.
 var roundBlocks int64 = 1000
 
-// mergeBlocks is how many staged blocks one fold moves into addrstat in one
-// transaction, which holds SQLite's one write lock for its length. A package var
-// so tests shrink it.
+// mergeBlocks is how many staged blocks one fold moves into addrstat.
 var mergeBlocks int64 = 100
 
-// onConflict is what an insert into addrstat does with an address that already
-// has a row: add the movements to it. Balance and Flow are derived from the sums
-// they follow from, so they cannot drift out of step with them. `first` takes the
-// earlier of the two only when there is one — a fresh row has 0 there, which is
-// not earlier than anything — and `type` is only ever written by the insert, so a
-// form named by hand is left as it is.
+// onConflict adds an insert's movements to the row an address already has.
+// Balance and flow are derived from the new sums, first takes the earlier
+// date, and type is left alone.
 const onConflict = ` on conflict(addr) do update set
     recv = addrstat.recv + excluded.recv,
     sent = addrstat.sent + excluded.sent,
@@ -76,15 +46,12 @@ const onConflict = ` on conflict(addr) do update set
     balance = addrstat.recv + excluded.recv - (addrstat.sent + excluded.sent),
     flow = addrstat.recv + excluded.recv + addrstat.sent + excluded.sent`
 
-// mu serialises folding blocks into addrstat with Rollback and with record, so a
-// disconnected block cannot be deleted between a fold choosing it and folding it,
-// which would move the cursor over a height whose movements were never counted.
+// mu serialises the writes that move the cursor or stage a block with
+// Rollback.
 var mu sync.Mutex
 
-// Stat is one address's record. Balance and Flow are derived from Recv and Sent
-// rather than accumulated on their own, so they cannot drift out of step with
-// them; they are stored because a reader of the table should not have to know
-// which columns are sums and which are arithmetic.
+// Stat is one address's statistics. Balance and Flow are derived from Recv and
+// Sent.
 type Stat struct {
     Type    string
     Balance int64
@@ -97,24 +64,9 @@ type Stat struct {
     Last    int64
 }
 
-// Init stores the shared handle and creates the two tables and their indexes when
-// they are missing: the three addrstat indexes the rankings are read through, and
-// recaddrstat's by block, which the aggregator and Rollback find a run of blocks
-// through. The scan's place is a row of the shared cursors table under
-// cursors.AddrStat.
-//
-// recaddrstat's rows are keyed (addr, block), so an address's recent movements
-// are a prefix of the primary key. Every block the scan has read has a row, if
-// only the one under the empty address that marks it read: a block paying no
-// address at all would otherwise be indistinguishable from one never read, and
-// the aggregator would wait on it for ever.
-//
-// The table is the scan's to fill, so there is nothing for an operator to seed
-// and nothing here that reads it into memory. An address added by hand gathers
-// nothing until the scan passes it again, which means clearing the cursor by hand
-// — an operator's job, the alternative being hours of automatic rescanning
-// triggered by a signal nothing can tell apart from an address the chain has
-// never seen.
+// Init stores the handle and creates the two tables and their indexes when
+// they are missing. recaddrstat also has a row under the empty address for
+// every block read, which marks it read.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -136,13 +88,8 @@ func Init(handle *sql.DB) error {
     return nil
 }
 
-// Get returns an address's statistics — its addrstat row with the movements of
-// the blocks still in recaddrstat added — and false when there are none to give,
-// the scan not having reached the address. A record with no
-// transactions in it is answered with false as well — a row an earlier version
-// seeded and this scan has not been past, so answering with it would present "0
-// transactions" as a fact. The live path answers those instead, as it does for
-// every address with no row at all.
+// Get returns an address's statistics, the staged blocks included. It is false
+// when there are none or they hold no transactions.
 func Get(addr string) (Stat, bool) {
     if db == nil || addr == "" { return Stat{}, false }
     var rows, err = db.Query(`select type, recv, sent, fees, txs, first, last from addrstat where addr = ?
@@ -167,10 +114,7 @@ func Get(addr string) (Stat, bool) {
     return s, s.Txs > 0
 }
 
-// Count is how many addresses the statistics hold as of the newest block
-// scanned — the addrstat rows, since recaddrstat stages movements only for
-// addresses that have one. It counts rather than keeping a total, so it cannot
-// drift from what it counts, and the scan does not call it per block.
+// Count is how many addresses have statistics.
 func Count() int {
     if db == nil { return 0 }
     var n int
@@ -179,9 +123,8 @@ func Count() int {
     return n
 }
 
-// Height is the newest block the statistics include: the highest block in
-// recaddrstat, or the cursor when it is empty. False when nothing has been
-// scanned at all.
+// Height is the newest block the statistics include, staged ones counted. It
+// is false when nothing has been scanned.
 func Height() (int64, bool) {
     if db == nil { return 0, false }
     var h sql.NullInt64
@@ -189,13 +132,9 @@ func Height() (int64, bool) {
     return cursors.Get(cursors.AddrStat)
 }
 
-// Rollback takes out what a block a reorg disconnected moved, with every block
-// above it, since they were built on it: their recaddrstat rows are deleted, so
-// the next Update reads those heights again from the chain that replaced them.
-// The height comes from the node, which keeps the header of a block it has
-// disconnected. A block already folded into addrstat cannot be taken out — that
-// is deeper than `recent` — and is logged as an error, as is any failure.
-// Removing rows is logged as a status line; nothing is reported to the caller.
+// Rollback removes what a disconnected block and those above it moved, so
+// Update reads those heights again. A block already folded cannot be removed
+// and is logged as an error.
 func Rollback(hash string) {
     if db == nil || !core.Enabled() { return }
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
@@ -221,9 +160,7 @@ func Rollback(hash string) {
     }
 }
 
-// Collect walks the chain from the cursor to the current tip once and returns.
-// It is exported so a caller that wants one pass can have one — the bot itself
-// goes through Update, whose tip its caller has already fetched.
+// Collect brings the statistics up to the current tip once.
 func Collect() error {
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
     defer cancel()
@@ -232,22 +169,10 @@ func Collect() error {
     return Update(tip)
 }
 
-// Update advances the statistics to tip once and returns, in rounds of two
-// stages that run one after the other. First the read: the roundBlocks heights
-// from the one after the cursor, or up to tip when that is nearer, are read one
-// at a time in height order (core.BlockAt, one getblock at verbosity 3, whose
-// prevouts are where a spend's script and amount, and so a transaction's fee, are
-// written down), each block's per-address movements written to recaddrstat and a
-// height recaddrstat already holds — read by an earlier round or pass — skipped.
-// Then the merge: the staged blocks straight on from the cursor are folded into
-// addrstat a mergeBlocks run at a time, each run moving the cursor in its own
-// transaction, stopping at the first missing height or at tip less `recent`, so
-// the newest `recent` blocks stay staged. The rounds repeat until one has read
-// every height up to tip.
-//
-// A block that cannot be read stops the round, the blocks already staged are
-// merged as far as they run, and the pass fails; the next pass reads only what
-// is missing.
+// Update advances the statistics to tip in rounds: each stages the next
+// roundBlocks blocks and then folds the staged ones into addrstat, leaving the
+// newest recent staged. A block that cannot be read ends the pass, and the
+// next one reads only what is missing.
 func Update(tip int64) error {
     if db == nil { return nil }
     var ctx, cancel = context.WithTimeout(context.Background(), 6*time.Hour)
@@ -285,9 +210,8 @@ func Update(tip int64) error {
     return nil
 }
 
-// readBlocks is one round's read: the heights from..to in order, skipping a
-// height recaddrstat already holds and recording the rest. It stops at the first
-// failure; the count is how many blocks were written.
+// readBlocks stages the blocks from..to that are not staged yet and returns
+// how many it wrote. It stops at the first failure.
 func readBlocks(ctx context.Context, from, to int64) (int64, error) {
     var written int64
     for h := from; h <= to; h++ {
@@ -301,22 +225,16 @@ func readBlocks(ctx context.Context, from, to int64) (int64, error) {
     return written, nil
 }
 
-// holds reports whether recaddrstat holds block h — every block read has a row,
-// if only the empty address's marking it read.
+// holds reports whether block h is staged.
 func holds(h int64) (bool, error) {
     var have bool
     var err = db.QueryRow("select exists (select 1 from recaddrstat where block = ?)", h).Scan(&have)
     return have, err
 }
 
-// record reads block h and writes what it moved to recaddrstat, one row per
-// address addrstat already holds plus the empty address's row marking the block
-// read, in one transaction. An address with no row is left out: the keep-up
-// path adds no addresses, so its movements would have nowhere to go. Whatever an earlier write left under h is replaced, so a block
-// written again — a reorg racing a pass — is not counted twice. A block already
-// folded is not written at all: its rows would sit below the cursor, counted
-// twice by every read until the next fold cleared them. The write holds mu, so a
-// fold cannot move the cursor between the check and it.
+// record reads block h and stages its movements, for the addresses addrstat
+// holds, in one transaction that replaces any staged before. A block already
+// folded is skipped.
 func record(ctx context.Context, h int64) error {
     var blk, err = core.BlockAt(ctx, int(h))
     if err != nil { return fmt.Errorf("block %d: %w", h, err) }
@@ -345,28 +263,17 @@ func record(ctx context.Context, h int64) error {
     return tx.Commit()
 }
 
-// folded is what one round's merge moved into addrstat, for its log line; from
-// is -1 until a fold has moved something.
+// folded is what one round moved into addrstat, for its log line. from is -1
+// until something was moved.
 type folded struct {
     from    int64
     to      int64
     merged  int64
 }
 
-// fold moves the next run of staged blocks into addrstat in one transaction, and
-// reports whether it moved the cursor. The run starts at the height after the
-// cursor and holds at most mergeBlocks heights, none of them past tip less
-// `recent`; it ends at the first height recaddrstat does not hold, since the
-// cursor goes to its last height and would otherwise step over one never read.
-//
-// The movements are summed per address in SQL and added to the row in one
-// update — one statement for the lot rather than a query and an update per
-// address. Balance and Flow are derived from the sums, and `first` takes the
-// earlier of the two only when there is one, as onConflict does for Merge.
-//
-// Only rows already there are updated: a fold inserts none and deletes none, an
-// address holding nothing included. record stages only addresses with a row, and
-// rows are never deleted, so nothing staged is left without one.
+// fold moves the next unbroken run of staged blocks, at most mergeBlocks and
+// none in the newest recent, into addrstat, and reports whether it moved the
+// cursor. It only updates rows, never inserting or deleting one.
 func fold(tip int64, f *folded) (bool, error) {
     mu.Lock()
     defer mu.Unlock()
@@ -417,13 +324,9 @@ func fold(tip int64, f *folded) (bool, error) {
     return true, nil
 }
 
-// Merge adds the movements of every block up to h straight to addrstat and moves
-// the cursor to h, in one transaction — tools/addrstat's pre-build, which reads
-// blocks in parallel, sums a run of them in memory in height order and hands the
-// sum here, staging nothing. Whatever recaddrstat holds at or below h is deleted
-// in the same transaction, those blocks being counted now, so a build over a
-// database the bot has staged blocks in does not count them twice. A nil deltas
-// only moves the cursor.
+// Merge adds the movements of every block up to h straight to addrstat, moves
+// the cursor there and deletes the blocks staged at or below it, in one
+// transaction. A nil deltas only moves the cursor.
 func Merge(h int64, deltas map[string]*Stat) error {
     if db == nil { return errors.New("addrstat: no database") }
     mu.Lock()
@@ -446,23 +349,14 @@ func Merge(h int64, deltas map[string]*Stat) error {
     return tx.Commit()
 }
 
-// blocksMsg names a range of heights the way every collector's line does, in the
-// singular when it is one block.
+// blocksMsg names a range of heights for the log.
 func blocksMsg(from, to int64) string {
     if from == to { return fmt.Sprintf("block %d", from) }
     return fmt.Sprintf("blocks %d..%d", from, to)
 }
 
-// Deltas is what one block moved, per address it touched. A transaction is
-// counted once per address however many of its outputs or inputs name it, which
-// is the same dedup the index itself does — an address paid twice by one
-// transaction was in one transaction.
-//
-// The fee is the whole transaction's, charged to every address that spends in
-// it: the chain records who funded a transaction, not which of them paid for it,
-// and this is what the live path already does.
-//
-// a coinbase spends nothing and pays no fee
+// Deltas is what one block moved, per address. A transaction counts once per
+// address, and its whole fee is charged to every address that spends in it.
 func Deltas(blk core.Block) map[string]*Stat {
     var deltas = map[string]*Stat{}
     for _, tx := range blk.Txs {
@@ -493,13 +387,8 @@ func Deltas(blk core.Block) map[string]*Stat {
     return deltas
 }
 
-// at is the running record for the address a script pays, or nil when it pays no
-// address at all — an OP_RETURN, a bare multisig, anything nonstandard, which is
-// what addrbal leaves out of its count for the same reason. The address is
-// encoded from the script, and its form named from the address, once per block
-// rather than once per touch: a busy address appears many times in a block, and
-// base58 and bech32 are the expensive part of this scan — which is why the
-// tool's pre-build reads and applies blocks on several goroutines at once.
+// at is the running record for the address a script pays, or nil when it pays
+// none.
 func at(deltas map[string]*Stat, script []byte) (*Stat, string) {
     var addr = addrindex.Address(script)
     if addr == "" { return nil, "" }
@@ -512,10 +401,8 @@ func at(deltas map[string]*Stat, script []byte) (*Stat, string) {
     return s, addr
 }
 
-// touch counts the transaction once for this address and moves the first and
-// last dates. Both are a min and a max rather than the first and last seen: a
-// block's timestamp may legitimately run up to two hours behind the block before
-// it, so the latest block an address appears in is not always the latest time.
+// touch counts a transaction once for an address and widens its first and last
+// dates.
 func touch(s *Stat, seen map[string]bool, addr string, when int64) {
     if !seen[addr] {
         seen[addr] = true

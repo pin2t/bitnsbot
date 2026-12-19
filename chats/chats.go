@@ -1,11 +1,6 @@
-// Package chats keeps a row for every chat the bot has heard from, on either
-// platform: the language its client reports, when it first and last wrote, how
-// many updates it has sent, the state it is in — a bare /info, /watch or
-// /unwatch waiting for its argument — and the whole first update it sent, exactly as the platform
-// delivered it.
-//
-// The table is keyed (platform, chat), since a Telegram chat and a MAX chat may
-// share a number.
+// Package chats keeps a row for every chat the bot has heard from, keyed by
+// platform and chat: its language, first and last update times, update count,
+// pending state, and first update as received.
 package chats
 
 import "database/sql"
@@ -16,21 +11,18 @@ import "bitnsbot/lru"
 
 var db *sql.DB
 
-// Info is the state of a chat that sent a bare /info and owes it the address,
-// transaction or block to look up.
+// Info is the state of a chat that sent a bare /info and owes it an argument.
 const Info = "info"
 
-// Watch is the state of a chat that sent a bare /watch and owes it the address
-// or transaction to watch, with an optional alias.
+// Watch is the state of a chat that sent a bare /watch and owes it an
+// argument.
 const Watch = "watch"
 
-// Unwatch is the state of a chat that sent a bare /unwatch and owes it the
-// watch to stop.
+// Unwatch is the state of a chat that sent a bare /unwatch and owes it an
+// argument.
 const Unwatch = "unwatch"
 
-// stateTTL is how long a state waits for the message it asks for. A chat that
-// sent a bare /info and wrote again an hour later is not answering it, so past
-// this the state is dropped rather than taken; a var so tests can shrink it.
+// stateTTL is how long a state waits for the message it asks for.
 var stateTTL = 10 * time.Minute
 
 // Chat is one chat's row.
@@ -51,23 +43,15 @@ type key struct {
     chat     int64
 }
 
-// langs fronts the lang column, because every translated string in a reply asks
-// for its chat's language — a dozen lookups for one /info — and Update is the only
-// writer. Bounded, since anyone can message the bot.
+// langs caches the lang column.
 var langs = lru.New[key, string](10000)
 
-// langMu guards langs, and is held across a miss's query as well: Update writes
-// the row before it takes the lock to cache the new language, so a lookup that
-// read the old value cannot cache it after Update has cached the new one.
+// langMu guards langs. It is held across a miss's query, so a stale value
+// cannot be cached over a newer one.
 var langMu sync.Mutex
 
-// Init stores the shared handle and creates the table when it is missing. The
-// language cache is emptied, since a new handle is a new database.
-//
-// `createMsg` is the update that created the row — the chat's first — as JSON
-// text; `state` is "" for a chat owing nothing, and `stateAt` the unix time it
-// was last set or cleared. A table from before the column was renamed still
-// calls it `body`, and is renamed here.
+// Init stores the handle, creates the table when it is missing, renames an
+// older table's body column to createMsg, and empties the language cache.
 func Init(handle *sql.DB) error {
     db = handle
     langMu.Lock()
@@ -85,12 +69,9 @@ func Init(handle *sql.DB) error {
     return renameErr
 }
 
-// Update records an update from a chat: a message, a tapped button or the bot
-// being started. A new chat's row keeps body — the update as received — as its
-// createMsg, and is never given another: a known chat's last time and count
-// move, and its createMsg is left alone. lang is what
-// the sender's client reports, and an update without one leaves the stored
-// language alone.
+// Update records an update from a chat. A new chat's row keeps body as its
+// createMsg; a known one's last time and count move. An empty lang leaves the
+// stored language alone.
 func Update(platform string, chat int64, lang string, body []byte) error {
     logging.Db("update platform=%s chat=%d lang=%s", platform, chat, lang)
     var err error
@@ -128,9 +109,7 @@ func Language(platform string, chat int64) string {
     return lang
 }
 
-// SetState puts a chat in state, "" clearing it, and stamps stateAt with now.
-// Only a chat Update has recorded has a row to hold one, and every update reaches
-// Update before it is handled.
+// SetState puts a chat in state, "" clearing it.
 func SetState(platform string, chat int64, state string) error {
     logging.Db("set state platform=%s chat=%d state=%s", platform, chat, state)
     if db == nil { return nil }
@@ -138,11 +117,8 @@ func SetState(platform string, chat int64, state string) error {
     return err
 }
 
-// Take clears a chat's state if it is state, and reports whether it was and was
-// set within stateTTL. The first statement takes a fresh state, and is what
-// stops two updates handled at once both taking it; the second drops one that
-// has expired, so it is reverted to none instead of lingering — reported as not
-// taken, since the message in hand is not the answer it waited for.
+// Take clears a chat's state if it is state, and reports whether it was and
+// was set within stateTTL. Of several concurrent calls only one takes it.
 func Take(platform string, chat int64, state string) (bool, error) {
     logging.Db("take state platform=%s chat=%d state=%s", platform, chat, state)
     if db == nil { return false, nil }

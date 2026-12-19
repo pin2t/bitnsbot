@@ -7,8 +7,8 @@ import "sync"
 import "testing"
 import "time"
 
-// fake points URL at a local server answering with the given status and body,
-// restoring the real URL after. It returns a hit counter.
+// fake points URL at a local server giving one answer, and returns a hit
+// counter.
 func fake(t *testing.T, status int, body string) func() int {
     var mu sync.Mutex
     var hits int
@@ -39,8 +39,7 @@ func TestCountFetches(t *testing.T) {
     }
 }
 
-// A count younger than ttl is reused without asking the API again — that is
-// what keeps it to four requests a day.
+// A count younger than ttl is reused without asking the API.
 func TestCountReusesCached(t *testing.T) {
     var hits = fake(t, http.StatusOK, `{"count":99999}`)
     count, seen, next = 30000, time.Now(), time.Now().Add(time.Hour)
@@ -53,8 +52,7 @@ func TestCountReusesCached(t *testing.T) {
     }
 }
 
-// A fetch that fails while the cached count is still under maxAge keeps
-// serving that count.
+// A failed fetch keeps serving a count under maxAge.
 func TestCountKeepsCachedWhenYoung(t *testing.T) {
     var hits = fake(t, http.StatusTooManyRequests, `rate limited`)
     count, seen = 30000, time.Now().Add(-time.Hour)
@@ -67,8 +65,7 @@ func TestCountKeepsCachedWhenYoung(t *testing.T) {
     }
 }
 
-// Once the cached count is older than maxAge a failed fetch leaves nothing to
-// trust.
+// A failed fetch with a count older than maxAge gives nothing to trust.
 func TestCountStaleIsNotTrusted(t *testing.T) {
     fake(t, http.StatusTooManyRequests, `rate limited`)
     count, seen = 30000, time.Now().Add(-3*24*time.Hour)
@@ -77,8 +74,8 @@ func TestCountStaleIsNotTrusted(t *testing.T) {
     }
 }
 
-// With no count at all and the API failing, there is nothing to report, and the
-// failure still spaces out the next try by ttl.
+// A failed fetch with no count gives nothing, and the next try still waits for
+// ttl.
 func TestCountFailsCold(t *testing.T) {
     var hits = fake(t, http.StatusOK, `{"count":0}`)
     if n, ok := Count(context.Background()); ok {

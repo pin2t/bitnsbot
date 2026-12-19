@@ -10,8 +10,7 @@ import "strings"
 import "sync"
 import "testing"
 
-// fakeAPI stands in for the MAX Bot API, recording each request's path,
-// Authorization header and decoded body.
+// fakeAPI stands in for the MAX Bot API, recording each request.
 type fakeAPI struct {
     mu       sync.Mutex
     paths    []string
@@ -55,10 +54,8 @@ func TestSubscribeRefused(t *testing.T) {
     if err == nil || !strings.Contains(err.Error(), "bad url") { t.Fatalf("got %v", err) }
 }
 
-// The ids become one inline keyboard of callback buttons, two to a row, each
-// labelled with the shortened id and carrying the full id as its payload, and a
-// message with none carries no keyboard at all. Send goes to the API and with
-// the token Start set.
+// Ids become callback buttons, two to a row, and a message without ids has no
+// keyboard.
 func TestSendButtons(t *testing.T) {
     var f = &fakeAPI{}
     if err := Start(Options{Token: "MAXTOKEN", APIBaseURL: f.server(t).URL}); err != nil { t.Fatal(err) }
@@ -105,10 +102,8 @@ func post(t *testing.T, h http.HandlerFunc, secret, update string) int {
     return rec.Code
 }
 
-// Each update reaches the handler for its type, with the chat a reply belongs in
-// and the locale reduced to a language. A message from a bot reaches none, so
-// the bot never answers itself, and an update of any other type is acknowledged
-// and ignored. Each handler is given the update exactly as it was posted.
+// Each update reaches the handler for its type, with its chat, language and
+// body. Messages from bots and unknown types are ignored.
 func TestWebhookRoutesUpdates(t *testing.T) {
     var c = &called{}
     var h = webhook(c.handlers(""))
@@ -150,9 +145,7 @@ func TestLangOf(t *testing.T) {
     }
 }
 
-// Start serves the webhook on Server.Listen at the path of WebhookURL, checking the
-// secret, subscribes that URL with the same secret, and Shutdown stops the
-// server.
+// Start serves the webhook and subscribes it, and Shutdown stops the server.
 func TestStartServesAndSubscribes(t *testing.T) {
     var f = &fakeAPI{response: `{"success":true}`}
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -175,10 +168,8 @@ func TestStartServesAndSubscribes(t *testing.T) {
     if _, err := http.Post("http://"+addr+"/max/hook", "application/json", strings.NewReader(`{}`)); err == nil { t.Fatal("the webhook still answers after Shutdown") }
 }
 
-// A field block reaches MAX as plain lines, a label and its value one space
-// apart: the <pre> tags go, and so does the padding that aligns the labels in
-// Telegram's monospace, along with what a heading's empty value leaves at the
-// end of its line. Text outside a block is sent as it was.
+// A <pre> block is sent as plain lines without its padding, and other text
+// unchanged.
 func TestSendDropsFieldAlignment(t *testing.T) {
     var f = &fakeAPI{}
     if err := Start(Options{Token: "MAXTOKEN", APIBaseURL: f.server(t).URL}); err != nil { t.Fatal(err) }

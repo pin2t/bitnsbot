@@ -12,9 +12,7 @@ import "bitnsbot/core/coretest"
 import "bitnsbot/cursors"
 import "bitnsbot/miners"
 
-// open gives the package a fresh database, and miners and cursors the same one:
-// Compute attributes the coinbase through miners, and Update must keep no place
-// in cursors.
+// open gives the package, miners and cursors a fresh database.
 func open(t *testing.T) *sql.DB {
     t.Helper()
     var handle, err = sql.Open("sqlite", filepath.Join(t.TempDir(), "blocks.db"))
@@ -35,20 +33,8 @@ func TestSubsidy(t *testing.T) {
     }
 }
 
-// Supply is summed per halving epoch, so the epoch boundaries are where it can
-// go wrong. Values are the issuance schedule, in satoshi.
-//
-// genesis alone: 50 BTC
-//
-// two blocks at 50
-//
-// all of epoch 0: 210000 x 50 = 10.5M BTC
-//
-// first block of epoch 1 pays 25
-//
-// 10.5M + 5.25M + 2.625M = 18.375M BTC
-//
-// and it must never exceed the 21M cap, however far out we look
+// The supply is right around the halving epochs' boundaries and never exceeds
+// 21M BTC.
 func TestCirculatingSupply(t *testing.T) {
     var cases = []struct {
         height int64
@@ -85,8 +71,8 @@ func TestFlushLoad(t *testing.T) {
     }
 }
 
-// Rollback removes the disconnected block and everything built on it, leaves
-// the blocks below alone, and does nothing for a hash it does not hold.
+// Rollback removes the block and those above it, and does nothing for an
+// unknown hash.
 func TestRollback(t *testing.T) {
     open(t)
     var bis []*Info
@@ -108,20 +94,8 @@ func TestRollback(t *testing.T) {
     if !strings.Contains(plan, "blocks_hash") { t.Errorf("a lookup by hash does not use blocks_hash: %s", plan) }
 }
 
-// a pool record the way the definitions are stored, then a second Init so the
-// package rebuilds the address→pool mapping it attributes from
-//
-// coinbase (out 50.0015 = reward 50 + fees 0.0015) + two fee-paying txs
-//
-// fee 0.001
-//
-// fee 0.0005
-//
-// Core supplies each fee directly, so no prevout fetching happens at all
-//
-// (100+200+250)/3 = 183
-//
-// 50 BTC and 50.0015 BTC
+// A record is computed from one block with a coinbase and two fee-paying
+// transactions, its miner attributed by address.
 func TestCompute(t *testing.T) {
     var handle = open(t)
     for _, q := range []string{
@@ -179,15 +153,8 @@ func TestCompute(t *testing.T) {
     }
 }
 
-// A block arriving over ZMQ wakes the index catch-up goroutine, which zmq.go
-// signals rather than computing the block itself: Update walks from the highest
-// block stored to the tip it was handed, so it stores the new block and any the
-// bot was down for, in height order — keeping no place in cursors, since its
-// place is the blocks table.
-//
-// one chunk, so the whole 0..100 catch-up is a single pass
-//
-// the next pass resumes past the highest block stored, fetching only what is new
+// Update stores every block up to the tip and then only the new ones, keeping
+// no place in cursors.
 func TestUpdate(t *testing.T) {
     open(t)
     var tip = 100
@@ -226,9 +193,7 @@ func TestUpdate(t *testing.T) {
     }
 }
 
-// A database written before unattributed blocks stored an empty miner carries the
-// literal "Unknown"; Init normalises it, so the placeholder is applied at
-// render rather than baked into the data.
+// Init empties miners stored as "Unknown".
 func TestInitMigratesUnknownMiner(t *testing.T) {
     var handle = open(t)
     if err := Flush([]*Info{

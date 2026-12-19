@@ -11,14 +11,10 @@ import "net/http"
 import "strings"
 import "bitnsbot/logging"
 
-// updateTypes are the updates the bot subscribes to: a message, a tapped
-// button, and the two events it answers with the start message.
+// updateTypes are the updates the bot subscribes to.
 var updateTypes = []string{"message_created", "message_callback", "bot_started", "bot_added"}
 
-// update is MAX's Update object. Which fields are set depends on update_type: a
-// message_created carries Message, a message_callback carries Callback and the
-// Message its button was on, a bot_started or bot_added carries ChatID and User.
-// UserLocale is the user's client language, e.g. "ru".
+// update is MAX's Update object. Which fields are set depends on update_type.
 type update struct {
     UpdateType string    `json:"update_type"`
     Timestamp  int64     `json:"timestamp"`
@@ -31,8 +27,7 @@ type update struct {
     IsChannel  bool      `json:"is_channel"`
 }
 
-// callback is a tapped callback button; Payload is what the button carried —
-// here, the full id to look up.
+// callback is a tapped callback button. Payload is the full id to look up.
 type callback struct {
     CallbackID string `json:"callback_id"`
     Payload    string `json:"payload"`
@@ -49,9 +44,7 @@ type user struct {
     LastActivityTime int64  `json:"last_activity_time"`
 }
 
-// name is what the user is called: their display name, else their first name,
-// else their username, and "unknown" for no user at all — MAX may send an
-// update with none.
+// name is the user's display name, first name or username, or "unknown".
 func (u *user) name() string {
     if u == nil { return "unknown" }
     for _, n := range []string{u.Name, u.FirstName, u.Username} {
@@ -79,9 +72,8 @@ type body struct {
     Text string `json:"text"`
 }
 
-// call sends one request to the MAX Bot API and decodes the reply into out, and
-// fails before Start has set a token. The subscription body carries the secret,
-// so it is never logged.
+// call sends one request to the MAX Bot API and decodes the reply into out.
+// The subscription body carries the secret, so it is not logged.
 func call(ctx context.Context, method, path string, payload, out any) error {
     mu.Lock()
     var auth, base = token, baseURL
@@ -109,8 +101,7 @@ func call(ctx context.Context, method, path string, payload, out any) error {
     return json.Unmarshal(raw, out)
 }
 
-// subscribe registers the webhook with POST /subscriptions. MAX answers 200
-// either way and reports a refusal in the body, so success is read from there.
+// subscribe registers the webhook. MAX reports a refusal in the body of a 200.
 func subscribe(ctx context.Context, webhookURL, secret string) error {
     var payload = map[string]any{"url": webhookURL, "update_types": updateTypes}
     if secret != "" { payload["secret"] = secret }
@@ -123,27 +114,23 @@ func subscribe(ctx context.Context, webhookURL, secret string) error {
     return nil
 }
 
-// short is an id as the bot's messages print it: the first and last six
-// characters, for anything longer than fifteen.
+// short is an id as messages print it: the first and last six characters when
+// it is longer than fifteen.
 func short(s string) string {
     if len(s) <= 15 { return s }
     return s[:6] + "..." + s[len(s)-6:]
 }
 
-// langOf reduces a MAX user_locale ("ru", "ru-RU", "ru_RU") to the language
-// code the translation tables are keyed by.
+// langOf reduces a locale such as "ru-RU" to its language code.
 func langOf(locale string) string {
     var lang, _, _ = strings.Cut(strings.ToLower(locale), "-")
     lang, _, _ = strings.Cut(lang, "_")
     return lang
 }
 
-// webhook receives MAX updates. When a secret is set every request must carry
-// it in X-Max-Bot-Api-Secret, compared in constant time, since that is all that
-// stops an arbitrary POST being taken for MAX. The update is handed to the
-// handler for its type in opt. A message from a bot is dropped, so the bot
-// never answers itself. Every update is answered 200 once decoded, whatever its
-// handler did: MAX unsubscribes a bot whose webhook keeps failing.
+// webhook receives MAX updates, checks the secret when one is set, and hands
+// each to the handler for its type in opt. Messages from bots are dropped, and
+// every decoded update is answered 200.
 func webhook(opt Options) http.HandlerFunc {
     return func(w http.ResponseWriter, r *http.Request) {
         if r.Method != http.MethodPost {

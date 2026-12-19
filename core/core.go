@@ -1,9 +1,7 @@
-// Package core talks to Bitcoin Core over HTTP JSON-RPC. There is one node per
-// process, so the connection is the package's own: Init points it at the node,
-// and every function below calls through it. Unlike btcd there is no websocket
-// interface: every call is an independent request, and notifications arrive
-// over ZMQ instead. A watchdog still pings the node, and after two failed pings
-// in a row dials it afresh, swapping the new connection in once it answers.
+// Package core talks to Bitcoin Core over HTTP JSON-RPC. It holds the
+// process's one connection: Init points it at the node and every function
+// calls through it. A watchdog pings the node and reconnects when it stops
+// answering.
 package core
 
 import "bytes"
@@ -20,8 +18,8 @@ import "time"
 import "bitnsbot/logging"
 import "bitnsbot/lru"
 
-// conn is the node the package talks to. It is swapped whole rather than
-// edited, so a call already in flight finishes against the node it started on.
+// conn is the node the package talks to. It is replaced as a whole on a
+// reconnect.
 type conn struct {
     url, user, pass, cookie string
     client *http.Client
@@ -35,21 +33,20 @@ type conn struct {
 var current atomic.Pointer[conn]
 
 // pingInterval is how often the watchdog pings the node, and failedPings how
-// many failures in a row make it reconnect. Variables so a test need not wait.
+// many failures in a row make it reconnect.
 var pingInterval = 5 * time.Second
 
 var failedPings = 2
 
-// stopWatchdog stops the running watchdog. Init replaces it and Reset closes
-// it, so there is never more than one goroutine pinging.
+// stopWatchdog stops the running watchdog.
 var stopWatchdog chan struct{}
 
 var watchdogMu sync.Mutex
 
 var errUnconfigured = errors.New("bitcoin core is not configured")
 
-// Init points the package at a node. The cookie is read here, so a bad path
-// fails now rather than on the first call.
+// Init points the package at a node, reading the cookie file if one is given,
+// and starts the watchdog.
 func Init(url, user, pass, cookie string) error {
     var c = dial(url, user, pass, cookie, lru.New[string, *BlockTxids](100), lru.New[string, *VerboseBlock](20))
     if err := c.refreshAuth(); err != nil { return err }
@@ -62,9 +59,8 @@ func Init(url, user, pass, cookie string) error {
     return nil
 }
 
-// dial builds a connection with a transport of its own, so a reconnect does
-// not reuse the sockets of the connection it replaces. The block caches are
-// passed in: a reconnect talks to the same node, so what it cached still holds.
+// dial builds a connection with a transport of its own over the given block
+// caches.
 func dial(url, user, pass, cookie string, txids *lru.Cache[string, *BlockTxids], verbose *lru.Cache[string, *VerboseBlock]) *conn {
     return &conn{
         url: url, user: user, pass: pass, cookie: cookie,
@@ -82,11 +78,9 @@ func dial(url, user, pass, cookie string, txids *lru.Cache[string, *BlockTxids],
     }
 }
 
-// watchdog pings the node every interval, pingInterval as Init read it. After failedPings failures in a
-// row it dials the node again — the cookie re-read, a fresh transport — and
-// swaps the new connection in only if it answers a ping of its own; otherwise
-// the old one stays and the next failed ping tries again. The swap is a
-// CompareAndSwap, so an Init or Reset that raced the reconnect is not undone.
+// watchdog pings the node every interval. After failedPings failures in a row
+// it dials the node again and swaps the new connection in once it answers a
+// ping.
 func watchdog(c *conn, stop chan struct{}, interval time.Duration) {
     var ticker = time.NewTicker(interval)
     defer ticker.Stop()
@@ -121,20 +115,17 @@ func watchdog(c *conn, stop chan struct{}, interval time.Duration) {
     }
 }
 
-// ping asks the node for a reply it can give at once, bounded by the interval
-// so a hung node counts as a failure rather than stalling the watchdog.
+// ping checks that the node answers within timeout.
 func (c *conn) ping(timeout time.Duration) error {
     var ctx, cancel = context.WithTimeout(context.Background(), timeout)
     defer cancel()
     return c.call(ctx, "ping", nil, nil)
 }
 
-// Enabled reports whether Init has pointed the package at a node. The bot runs
-// without one, and everything that needs it checks this first.
+// Enabled reports whether a node is configured.
 func Enabled() bool { return current.Load() != nil }
 
-// Reset forgets the node and stops its watchdog, so a test leaves the next one
-// with none.
+// Reset forgets the node and stops its watchdog, for tests.
 func Reset() {
     watchdogMu.Lock()
     if stopWatchdog != nil { close(stopWatchdog) }
@@ -143,9 +134,8 @@ func Reset() {
     watchdogMu.Unlock()
 }
 
-// refreshAuth rebuilds the basic-auth credentials. The cookie file is re-read
-// rather than cached forever because Core rewrites it with a fresh password on
-// every restart, and the bot outlives node restarts.
+// refreshAuth rebuilds the basic-auth credentials, reading the cookie file
+// again.
 func (c *conn) refreshAuth() error {
     var user, pass = c.user, c.pass
     if c.cookie != "" {
@@ -174,21 +164,17 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("%s (code %d)", e.Message, e.Code) }
 
-// Call performs one JSON-RPC request against the node Init named. Core speaks
-// JSON-RPC 1.0 with positional params and reports method errors in the body
-// (with HTTP 500), so a non-200 status is not on its own a failure — the body is
-// decoded either way.
+// Call performs one JSON-RPC request against the node and decodes its result.
+// Core reports method errors in the body with HTTP 500, so the body is decoded
+// whatever the status.
 func Call(ctx context.Context, method string, params []any, result any) error {
     var c = current.Load()
     if c == nil { return errUnconfigured }
     return c.call(ctx, method, params, result)
 }
 
-// call is Call against one node, which is what lets GetBlockTxids and
-// GetBlockVerbose use the cache of the node they asked.
-//
-// the node restarted and rotated its cookie: pick up the new one so the
-// next call succeeds rather than failing forever
+// call is Call against one connection. A 401 makes it read the cookie again
+// for the next call.
 func (c *conn) call(ctx context.Context, method string, params []any, result any) error {
     if params == nil { params = []any{} }
     var body, err = json.Marshal(map[string]any{
@@ -239,8 +225,8 @@ type BlockHeader struct {
     Height int64  `json:"height"`
 }
 
-// GetBlockHeader resolves a block hash to its height, erroring for a hash the
-// node has no block for — which is what lets /info tell a block hash from a txid.
+// GetBlockHeader returns the header of the block with a hash, or an error when
+// the node has no such block.
 func GetBlockHeader(ctx context.Context, hash string) (*BlockHeader, error) {
     var header BlockHeader
     var err = Call(ctx, "getblockheader", []any{hash, true}, &header)
@@ -260,9 +246,8 @@ type Vout struct {
     ScriptPubKey ScriptPubKey `json:"scriptPubKey"`
 }
 
-// PrevOut is the spent output, which Core supplies inline for confirmed
-// transactions (getrawtransaction verbosity 2, getblock verbosity 3) — the
-// per-input prevout fetching btcd forced on us is not needed for those.
+// PrevOut is the output an input spends, present only for confirmed
+// transactions.
 type PrevOut struct {
     Generated    bool             `json:"generated"`
     Height       int64            `json:"height"`
@@ -290,11 +275,8 @@ type Transaction struct {
     Vout          []Vout `json:"vout"`
 }
 
-// GetRawTransaction fetches a transaction. Verbosity 2 additionally carries the
-// fee and each input's prevout, but **only for confirmed transactions** — a
-// mempool transaction has no undo data, so both are absent there and the fee has
-// to come from getMempoolEntry instead. Needs -txindex for transactions outside
-// the mempool, exactly as btcd needed it.
+// GetRawTransaction fetches a transaction at verbosity 2. The fee and prevouts
+// are present only for confirmed ones, and those need -txindex.
 func GetRawTransaction(ctx context.Context, txid string) (*Transaction, error) {
     var tx Transaction
     var err = Call(ctx, "getrawtransaction", []any{txid, 2}, &tx)
@@ -315,8 +297,7 @@ type BlockTxids struct {
     Tx         []string `json:"tx"`
 }
 
-// GetBlockTxids is getblock at verbosity 1: the header fields plus the txids
-// only, which is all the confirmation check and the miner collector need.
+// GetBlockTxids is getblock at verbosity 1: the header fields and the txids.
 func GetBlockTxids(ctx context.Context, hash string) (*BlockTxids, error) {
     var c = current.Load()
     if c == nil { return nil, errUnconfigured }
@@ -344,10 +325,8 @@ type VerboseBlock struct {
     Tx         []Transaction     `json:"tx"`
 }
 
-// GetBlockVerbose is getblock at verbosity 2. Two differences from btcd worth
-// knowing: the full transactions live under "tx" (btcd put them under "rawtx"),
-// and every non-coinbase transaction already carries its "fee" — so the block's
-// fee distribution needs no prevout fetching at all.
+// GetBlockVerbose is getblock at verbosity 2: the full transactions with their
+// fees.
 func GetBlockVerbose(ctx context.Context, hash string) (*VerboseBlock, error) {
     var c = current.Load()
     if c == nil { return nil, errUnconfigured }
@@ -374,9 +353,7 @@ type AddressInfo struct {
     IsWitness    bool   `json:"iswitness"`
 }
 
-// ValidateAddress also returns the address's scriptPubKey, which is what makes
-// local matching of ZMQ-delivered transactions possible without decoding any
-// address format in the bot.
+// ValidateAddress checks an address and returns its scriptPubKey.
 func ValidateAddress(ctx context.Context, address string) (*AddressInfo, error) {
     var info AddressInfo
     var err = Call(ctx, "validateaddress", []any{address}, &info)
@@ -387,9 +364,7 @@ func ValidateAddress(ctx context.Context, address string) (*AddressInfo, error) 
 type MempoolInfo struct {
     Size  int64 `json:"size"`
     Bytes int64 `json:"bytes"`
-    // MempoolMinFee is the node's purge threshold in BTC/kvB — the rate below
-    // which it will not even keep a transaction, so no recommendation may sit
-    // under it.
+    // MempoolMinFee is the node's purge threshold in BTC/kvB.
     MempoolMinFee float64 `json:"mempoolminfee"`
 }
 
@@ -417,16 +392,14 @@ func GetBlockchainInfo(ctx context.Context) (*ChainInfo, error) {
 }
 
 // NodeAddress is one entry of the node's address manager. Time is when the
-// node was last seen — gossiped, not verified, so this is the node's own view of
-// the network rather than a reachability scan.
+// node was last seen.
 type NodeAddress struct {
     Time    int64  `json:"time"`
     Network string `json:"network"`
 }
 
-// GetNodeAddresses asks for every address the node knows (count 0 means all).
-// On mainnet that is tens of thousands of entries and several megabytes, so it
-// belongs in a background refresh, never in a request path.
+// GetNodeAddresses returns every address the node knows. The reply is
+// megabytes, so it belongs in the background.
 func GetNodeAddresses(ctx context.Context) ([]NodeAddress, error) {
     var addrs []NodeAddress
     var err = Call(ctx, "getnodeaddresses", []any{0}, &addrs)
@@ -443,13 +416,10 @@ func GetMempoolInfo(ctx context.Context) (*MempoolInfo, error) {
 
 type MempoolEntry struct {
     Vsize int32 `json:"vsize"`
-    // Weight is what projected blocks are packed by — a block's limit is 4M
-    // weight units, and vsize is only weight/4 rounded up.
+    // Weight is the transaction's weight, what projected blocks are packed by.
     Weight int64 `json:"weight"`
-    // AncestorSize/Fees.Ancestor cover the whole unconfirmed package, which is
-    // what a miner actually maximises: a low-fee parent rides in on a high-fee
-    // child (CPFP). For the common case of a transaction with no unconfirmed
-    // parents these equal Vsize and Fees.Base.
+    // AncestorSize and Fees.Ancestor cover the transaction with all its
+    // unconfirmed ancestors.
     AncestorSize int64 `json:"ancestorsize"`
     Fees         struct {
         Base     float64 `json:"base"`
@@ -457,8 +427,8 @@ type MempoolEntry struct {
     } `json:"fees"`
 }
 
-// GetMempoolEntry is where an *unconfirmed* transaction's fee comes from, since
-// getrawtransaction can't compute one without undo data.
+// GetMempoolEntry returns an unconfirmed transaction's mempool entry, its fee
+// included.
 func GetMempoolEntry(ctx context.Context, txid string) (*MempoolEntry, error) {
     var entry MempoolEntry
     var err = Call(ctx, "getmempoolentry", []any{txid}, &entry)
@@ -484,11 +454,8 @@ type ScanResult struct {
     } `json:"unspents"`
 }
 
-// ScanTxOutSet finds the current unspent outputs of the given addresses by
-// scanning the UTXO set. Core has no address index, so this is how the watch
-// notifier learns which outpoints a watched address currently owns — many
-// addresses can be scanned in one pass, which matters because the scan walks the
-// whole UTXO set and takes minutes on mainnet.
+// ScanTxOutSet finds the current unspent outputs of the given addresses in one
+// scan of the UTXO set, which takes minutes on mainnet.
 func ScanTxOutSet(ctx context.Context, addresses []string) (*ScanResult, error) {
     var descriptors = make([]string, 0, len(addresses))
     for _, a := range addresses {
@@ -500,9 +467,7 @@ func ScanTxOutSet(ctx context.Context, addresses []string) (*ScanResult, error) 
     return &result, nil
 }
 
-// WaitForBlock is Core's long-poll for a new tip. It is not used for the block
-// notifications themselves (ZMQ delivers those) but gives tests a way to wait on
-// the node without polling.
+// WaitForBlock waits until the node has a new tip or timeout passes.
 func WaitForBlock(ctx context.Context, timeout time.Duration) (*BlockHeader, error) {
     var header BlockHeader
     var err = Call(ctx, "waitfornewblock", []any{timeout.Milliseconds()}, &header)

@@ -8,11 +8,8 @@ import "strings"
 import "testing"
 import "bitnsbot/addrindex"
 
-// The fixture chain pays otherScript a coinbase in every one of its four blocks
-// and spends from it in block 1, so its last operation is block 3's coinbase.
-// payScript is paid in block 1, spends and is paid again in block 2, and is
-// never touched afterwards — so it is the more abandoned of the two, even though
-// it is the only one of them that ever spent. Either side counts.
+// wantLast is each fixture address's last operation: block 3's coinbase for
+// otherScript, block 2 for payScript.
 var wantLast = map[string]int64{
     addrindex.Address(payScript):   blockTime(2),
     addrindex.Address(otherScript): blockTime(3),
@@ -23,8 +20,7 @@ func abaOptions(t *testing.T, url string) *options {
         shards: 4, batch: 2, fetch: 2, sum: 3, top: 10, tmp: filepath.Join(t.TempDir(), "shards")}
 }
 
-// abandonedRows reads the table the command exists to write, in the order it
-// ranked them.
+// abandonedRows reads the abandoned table in its ranked order.
 func abandonedRows(t *testing.T, path string) (addrs []string, balance, last map[string]int64) {
     t.Helper()
     var db, err = sql.Open("sqlite", "file:"+path+"?mode=ro")
@@ -44,14 +40,8 @@ func abandonedRows(t *testing.T, path string) (addrs []string, balance, last map
     return addrs, balance, last
 }
 
-// The whole command end to end: read the fake node's blocks and spent outputs
-// over RPC, and end up with who holds coins and when they last moved any.
-//
-// the ranking itself: the address whose coins last moved earliest comes
-// first, whichever side that movement was
-//
-// the OP_RETURN's coins have no address, so they are kept in the state a
-// later run carries forward and left out of the answer
+// A build over the fake node ranks who holds coins by when they last moved
+// any. A script with no address stays in the state only.
 func TestAbaBuild(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = abaOptions(t, srv.URL)
@@ -94,8 +84,7 @@ func TestAbaBuild(t *testing.T) {
     }
 }
 
-// abaBalances reads the state the answer is selected from, keyed by the script as
-// hex so a script with no address still has a name here.
+// abaBalances reads the stored state, keyed by the script as hex.
 func abaBalances(t *testing.T, path string) map[string]move {
     t.Helper()
     var store, err = openAba(path)
@@ -111,16 +100,7 @@ func abaBalances(t *testing.T, path string) map[string]move {
     return out
 }
 
-// The rule the ranking rests on, driven straight at the shards so each case is
-// one row rather than a chain that has to produce it: an address's date is the
-// last time its coins moved at all, and a spend is not privileged over the
-// payment that came after it. Dates fall as well as rise here, since a reader
-// taking the last record rather than the latest date would otherwise pass.
-//
-// paid at 700 and then again at 100, so the earlier record is the later date
-//
-// spent at 300 and paid at 800 since, so the payment is its date and it is
-// the less abandoned of the two despite being the only one that ever spent
+// An address's date is the latest movement of its coins, received or spent.
 func TestAbaLastMovedRule(t *testing.T) {
     var dir = filepath.Join(t.TempDir(), "shards")
     var sh, err = newTimedShards(dir, 4, 4)
@@ -159,12 +139,8 @@ func TestAbaLastMovedRule(t *testing.T) {
     }
 }
 
-// One address can be paid by more than one script — an early miner paid by
-// `<pubkey> OP_CHECKSIG` and later by an ordinary pay-to-pubkey-hash — and those
-// scripts hash into different shards. They have to end up as one row: the coins
-// added together, and the later of the two dates, or the address would be ranked
-// on half of its own history. These are precisely the addresses this list is
-// about, so it is not a corner case here.
+// The scripts of one address become one row, with their coins added and the
+// later date kept.
 func TestAbaCombinesScriptsOfOneAddress(t *testing.T) {
     var pubkey = make([]byte, 33)
     pubkey[0] = 2
@@ -202,9 +178,7 @@ func TestAbaCombinesScriptsOfOneAddress(t *testing.T) {
     }
 }
 
-// Stopping short of the tip and running again must land on the same list as one
-// run over the whole chain, dates included — that is what makes the stored state
-// a place to carry on from rather than a snapshot to start over from.
+// Stopping short of the tip and running again gives the same list as one run.
 func TestAbaBuildCarriesStateForward(t *testing.T) {
     var srv = fakeCore(t, 3)
     var whole = abaOptions(t, srv.URL)
@@ -245,11 +219,7 @@ func TestAbaBuildCarriesStateForward(t *testing.T) {
     }
 }
 
-// -top is what makes it a list of ten thousand rather than of every address on
-// the chain, so it has to cut from the recent end.
-//
-// the state keeps every script whatever -top says, or the next run would
-// carry a wrong total forward
+// -top limits the ranking and not the stored state.
 func TestAbaBuildTop(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = abaOptions(t, srv.URL)
@@ -266,9 +236,7 @@ func TestAbaBuildTop(t *testing.T) {
     }
 }
 
-// The answer is selected from the state rather than accumulated, so asking for a
-// different number of addresses has to rebuild it — reporting that there is
-// nothing to do would leave rows that do not match the flags.
+// A different -top rebuilds the ranking.
 func TestAbaBuildRebuildsWhenTopChanges(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = abaOptions(t, srv.URL)
@@ -293,7 +261,7 @@ func TestAbaBuildRebuildsWhenTopChanges(t *testing.T) {
     }
 }
 
-// It has nowhere to put the answer without being told where.
+// A missing -db is an error.
 func TestAbaBuildNeedsADatabase(t *testing.T) {
     var srv = fakeCore(t, 3)
     var opt = abaOptions(t, srv.URL)
@@ -303,12 +271,7 @@ func TestAbaBuildNeedsADatabase(t *testing.T) {
     }
 }
 
-// A timed shard has to hand back the date as well as the amount, since a date
-// lost is an address ranked on the wrong day. The untimed round trip is
-// TestShardsRoundTrip; this is the same guarantee for the wider record.
-//
-// dates that rise and fall, so a reader taking the last one rather
-// than the latest would be caught
+// A timed shard returns each record's date as well as its amount.
 func TestTimedShardsRoundTrip(t *testing.T) {
     var dir = filepath.Join(t.TempDir(), "shards")
     var sh, err = newTimedShards(dir, 8, 4)

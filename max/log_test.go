@@ -9,10 +9,7 @@ import "strings"
 import "testing"
 import "bitnsbot/logging"
 
-// A request to the MAX Mini App is logged with the reader's address and its one
-// language, and the second request for a card says it was served from the
-// cache. The handler is driven directly rather than over a socket, so the line
-// is written by the time it returns.
+// A Mini App request is logged, and a cached answer is marked.
 func TestRequestsAreLogged(t *testing.T) {
     var rec, _, closing = serveApp(t)
     var h = routes(testToken, rec, closing)

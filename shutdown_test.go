@@ -11,15 +11,7 @@ import "bitnsbot/telegram"
 import "bitnsbot/watches"
 import "bitnsbot/servers"
 
-// TestShutdownDrainsHandlersBeforeClosingStore verifies the ordering the
-// feature exists for: the webhook server is stopped first and waits for
-// in-flight handlers to finish, so a handler using the store never sees it
-// closed out from under it — and once shutdown returns, the store is closed.
-// The handler is the Telegram webhook's own, reached by a real update.
-//
-// the store must still be open while a handler runs
-//
-// must wait for the in-flight handler, then close the store
+// shutdown waits for a running handler before it closes the database.
 func TestShutdownDrainsHandlersBeforeClosingStore(t *testing.T) {
     var err error
     err = openTestDB(filepath.Join(t.TempDir(), "watches.db"))

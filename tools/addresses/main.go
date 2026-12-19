@@ -1,7 +1,5 @@
-// Command addresses scans the blockchain from genesis to tip, collects every
-// address, looks up its transaction count in the addrindex, and stores the
-// result in a table named addresses, one row per address with its transaction
-// count. Its place is a row of the cursors table under "addresses", so an
+// Command addresses scans the blockchain from genesis to tip and stores every
+// address with its transaction count in a table named addresses. An
 // interrupted run resumes where it stopped.
 //
 // Usage:
@@ -147,33 +145,9 @@ type addrEntry struct {
 	txCount int
 }
 
-// ensure the addresses and cursor buckets exist
-//
-// read the last processed height from the addresses-cursor bucket
-//
-// resume from the next block
-//
-// processedBlocks tracks which block heights have been fully processed
-// by workers. The collector uses it to advance the cursor past every
-// consecutive block that completed, so an interrupted run resumes from
-// the first gap instead of restarting.
-//
-// last committed cursor value
-//
-// collector receives (addr, txCount) from workers, deduplicates, and
-// flushes to the database in batches of batchSize.
-//
-// advance cursor past every consecutive processed block
-//
-// final partial batch
-//
-// progress reporter
-//
-// worker pool
-//
-// address → scriptHex
-//
-// signal collector to flush remaining and exit
+// main reads blocks on a pool of workers and collects the addresses they find
+// into the database in batches. The cursor moves past consecutive finished
+// blocks only.
 func main() {
 	flag.Parse()
 	if _, err := os.Stat(*dbPath); err != nil {

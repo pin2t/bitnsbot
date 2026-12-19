@@ -10,8 +10,7 @@ import "database/sql"
 import _ "modernc.org/sqlite"
 import "bitnsbot/watches"
 
-// openBackupDB opens a database holding one watch, so a backup has something
-// recognisable in it.
+// openBackupDB opens a database holding one watch.
 func openBackupDB(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)
@@ -22,9 +21,7 @@ func openBackupDB(t *testing.T) {
     }
 }
 
-// readBackup opens a backup file and returns its watches, proving the copy is a
-// valid, complete SQLite database that can be opened and read on its own — not
-// just a file of the right size.
+// readBackup opens a backup file as a database and returns its watches.
 func readBackup(t *testing.T, path string) []string {
     var copied, err = sql.Open("sqlite", "file:"+path+"?mode=ro")
     if err != nil {
@@ -52,7 +49,7 @@ func hasWatch(records []string) bool {
         strings.Contains(records[0], "Savings")
 }
 
-// the temporary file the copy goes through must not be left behind
+// A backup is a readable copy, and leaves no temporary file.
 func TestBackup(t *testing.T) {
     openBackupDB(t)
     var path = filepath.Join(t.TempDir(), "backup.db")
@@ -65,10 +62,7 @@ func TestBackup(t *testing.T) {
     }
 }
 
-// A failed copy must not destroy the previous good backup — the reason the copy
-// lands on a temporary file first. Here the temporary path is occupied by a
-// directory, so VACUUM INTO cannot write its file there (and backup leaves a
-// non-file alone rather than clearing it out of the way).
+// A failed copy keeps the previous backup.
 func TestBackupKeepsPreviousOnFailure(t *testing.T) {
     openBackupDB(t)
     var path = filepath.Join(t.TempDir(), "backup.db")
@@ -87,8 +81,8 @@ func TestBackupKeepsPreviousOnFailure(t *testing.T) {
     }
 }
 
-// The script runs after the copy and is told where the backup landed, both as $1
-// and in the environment.
+// The script runs after the copy and gets its path as $1 and in the
+// environment.
 func TestBackupScript(t *testing.T) {
     openBackupDB(t)
     var dir = t.TempDir()
@@ -104,13 +98,7 @@ func TestBackupScript(t *testing.T) {
     }
 }
 
-// A script that hangs must not wedge the backup goroutine forever, or every later
-// backup silently stops happening. The script here backgrounds a child and waits
-// on it — the case that used to defeat the timeout completely, because killing
-// only the shell leaves that child holding the output pipe and CombinedOutput
-// blocks until every writer to it is gone.
-//
-// and the child must have been killed along with the shell, not left running
+// A script that hangs is killed at the timeout, together with its children.
 func TestBackupScriptTimeout(t *testing.T) {
     openBackupDB(t)
     var saved = backupScriptTimeout
@@ -139,7 +127,7 @@ func TestBackupScriptTimeout(t *testing.T) {
     }
 }
 
-// No script configured means nothing is run at all.
+// Without a script nothing is run.
 func TestBackupWithoutScript(t *testing.T) {
     openBackupDB(t)
     var path = filepath.Join(t.TempDir(), "backup.db")
@@ -149,18 +137,7 @@ func TestBackupWithoutScript(t *testing.T) {
     }
 }
 
-// A backup that goes stale while the bot is running is retaken at the next
-// check, not one whole interval after the process started. The file here begins
-// at 80% of the interval — not yet due, so the startup check leaves it — which is
-// exactly the case a per-interval ticker got wrong: it would have waited a
-// further full interval and let the copy reach nearly twice the age asked for.
-//
-// the goroutine has to be stopped, not left running: it reads the shared db
-// handle, which the next test reopens
-//
-// due 400ms in; a ticker of one interval would not come round until 2s
-//
-// and what replaced the stale file is a real database, not a partial copy
+// A backup that goes stale while the bot runs is retaken when it comes due.
 func TestStartBackupRetakesWhenStale(t *testing.T) {
     openBackupDB(t)
     var path = filepath.Join(t.TempDir(), "backup.db")
@@ -185,10 +162,7 @@ func TestStartBackupRetakesWhenStale(t *testing.T) {
     t.Fatal("a backup that went stale was not retaken before a whole interval had passed")
 }
 
-// The check rate is the smaller of the hour and the interval, so a db.backup.interval
-// shorter than an hour is not held back to one.
-//
-// a fresh file, so neither goroutine finds a backup due while it runs
+// The check rate is the smaller of an hour and the interval.
 func TestBackupCheckRate(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "backup.db")
     if err := os.WriteFile(path, []byte("fresh"), 0600); err != nil { t.Fatal(err) }
@@ -204,10 +178,8 @@ func TestBackupCheckRate(t *testing.T) {
     }
 }
 
-// startBackup copies immediately when the destination is missing or stale, so a
-// bot that restarts more often than the interval still gets backed up.
-//
-// a fresh backup is not due again, so a restart within the interval leaves it
+// startBackup copies at once when the backup is missing or stale, and not when
+// it is fresh.
 func TestStartBackupRunsWhenDue(t *testing.T) {
     openBackupDB(t)
     var path = filepath.Join(t.TempDir(), "backup.db")

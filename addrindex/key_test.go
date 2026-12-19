@@ -3,13 +3,7 @@ package addrindex
 import "encoding/hex"
 import "testing"
 
-// Key and Decode have to agree for every form, since a scan matches a script
-// against a set of addresses by meeting on the same key. Building the script and
-// the address from the same payload is what pins that: the two arrive from
-// opposite directions.
-//
-// a P2PK output reads as the P2PKH address of its key, so the two forms
-// must land on one key or its payments would be missed
+// A script and its address have the same key, for every form.
 func TestKeyAndDecodeAgree(t *testing.T) {
     var h20 = mustHex(t, "62e907b15cbf27d5425399ebf6f0fb50ebb88f18")
     var h32 = mustHex(t, "701a8d401c84fb13e6baf169d59684e17abd9fa216c8cc5b9fc63d622ff8c58d")
@@ -41,13 +35,7 @@ func TestKeyAndDecodeAgree(t *testing.T) {
     }
 }
 
-// Real mainnet addresses, decoded to the payload their scripts carry.
-//
-// the genesis coinbase address
-//
-// the largest balance on the chain, a P2SH
-//
-// BIP-350's own bech32m vector
+// Known mainnet addresses decode to their payloads.
 func TestDecodeRealAddresses(t *testing.T) {
     var cases = map[string]struct {
         payload string
@@ -67,14 +55,7 @@ func TestDecodeRealAddresses(t *testing.T) {
     }
 }
 
-// Anything that is not an address must be refused rather than decoded to some
-// payload — the set a scan matches against is built from these.
-//
-// bad checksum
-//
-// bech32 checksum from the BIP's invalid list
-//
-// BIP-350: a v1 program checksummed as bech32, not bech32m
+// A string that is not an address is refused.
 func TestDecodeRejects(t *testing.T) {
     for _, s := range []string{
         "",
@@ -88,8 +69,7 @@ func TestDecodeRejects(t *testing.T) {
     }
 }
 
-// A script paying nobody — an OP_RETURN, a bare multisig — has no key, which is
-// what keeps it out of the scan's map lookups entirely.
+// A script with no address has no key.
 func TestKeyRejectsNonStandard(t *testing.T) {
     for _, s := range []string{"6a0401020304", "51210278d430274f8c5ec1321338151e9f27f4c676a008bdf8638d07c0b6be9ab35c7151ae", ""} {
         if _, ok := Key(mustHex(t, s)); ok { t.Errorf("Key(%s) was accepted", s) }

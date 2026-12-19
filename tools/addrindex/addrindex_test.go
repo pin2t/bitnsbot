@@ -18,15 +18,11 @@ import "bitnsbot/addrindex"
 import "bitnsbot/core"
 import "bitnsbot/cursors"
 
-// The script the fixture's address is paid to. Its bytes are all that matter —
-// the index is keyed by scriptPubKey, and no address format is ever decoded.
+// payScript is the script the fixture's address is paid to.
 var payScript = mustHex("76a914000102030405060708090a0b0c0d0e0f1011121388ac")
 var otherScript = mustHex("76a914aabbccddeeff00112233445566778899aabbccdd88ac")
 
-// address is what the list tests hand to the node to validate; the node decides
-// what script it maps to, so its text is arbitrary. The addresses actbuild
-// records are not — those are encoded from the scripts themselves, so the tests
-// ask scriptAddress rather than naming them.
+// address is what the list tests look up. The fake node maps it to payScript.
 const address = "37QAiiRLSHEsMPu3SXT9AKWDoZsZxtfuRP"
 
 func mustHex(s string) []byte {
@@ -42,27 +38,14 @@ func varint(n int) []byte {
     return b
 }
 
-// coinbaseSat is what every fixture block pays its miner, and opReturnScript is
-// an output no address can be derived from — richbuild has to carry its coins in
-// the balances it stores and leave them out of the rich table.
+// coinbaseSat is what every fixture block pays its miner, and opReturnScript
+// an output with no address.
 const coinbaseSat = 5000000000
 
 var opReturnScript = mustHex("6a0b68656c6c6f20776f726c64")
 
-// serialTx builds a non-segwit transaction with inputs inputs and one output
-// per payment in pays. The input scripts are not written here: a block file is
-// only ever read for its outputs.
-//
-// inputs is never 0 — a zero input count is the segwit marker, so even a
-// coinbase carries one input, as it does on the real chain.
-//
-// version
-//
-// prevout hash + index
-//
-// empty scriptSig
-//
-// locktime
+// serialTx builds a non-segwit transaction with the given number of inputs, at
+// least one, and an output per payment.
 func serialTx(inputs int, pays []core.Payment) []byte {
     var out []byte
     out = append(out, 1, 0, 0, 0)
@@ -84,16 +67,11 @@ func serialTx(inputs int, pays []core.Payment) []byte {
     return out
 }
 
-// blockTime is the fixture's clock: the real chain's genesis, then ten minutes a
-// block. Every height has its own timestamp and a later block is always later,
-// which is what ababuild ranks addresses by.
+// blockTime is a fixture block's timestamp: genesis plus ten minutes a block.
 func blockTime(height int) int64 { return 1231006505 + int64(height)*600 }
 
-// serialBlock is a block as Core's block files hold it. The header is otherwise
-// zeroed, but it carries a real time at offset 68, since that is where a block
-// file says when it happened.
-//
-// header
+// serialBlock is a block as Core's block files hold it, its header zero but
+// for the time.
 func serialBlock(height int, txs [][]byte) []byte {
     var out = make([]byte, 80)
     binary.LittleEndian.PutUint32(out[68:72], uint32(blockTime(height)))
@@ -102,11 +80,8 @@ func serialBlock(height int, txs [][]byte) []byte {
     return out
 }
 
-// chainBlocks is the fixture, indexed by height from genesis. Block 1 pays the
-// address, block 2 spends from it and pays change back; 0 and 3 are unrelated.
-// The amounts are the ones the fake node reports for the same transactions, so
-// the balance richbuild sums out of the blocks and the history list resolves out
-// of the node agree with each other: 20000 in, 20000 spent, 10000 back.
+// chainBlocks is the fixture, indexed by height. Block 1 pays the address
+// 20000, and block 2 spends that and pays 10000 back as change.
 func chainBlocks() []core.Block {
     var coinbase = core.Tx{Outputs: []core.Payment{{Script: otherScript, Sat: coinbaseSat}}}
     var block = func(height int, txs ...core.Tx) core.Block {
@@ -124,7 +99,7 @@ func chainBlocks() []core.Block {
     }
 }
 
-// serialChain is the same fixture as block files hold it, for actbuild.
+// serialChain is the same fixture as block files hold it.
 func serialChain() [][]byte {
     var out [][]byte
     for h, b := range chainBlocks() {
@@ -135,9 +110,7 @@ func serialChain() [][]byte {
     return out
 }
 
-// verboseBlock is what getblock at verbosity 3 reports for a fixture block,
-// reduced to what the build reads: the time, and each transaction's outputs and
-// inputs — a coinbase's input with no prevout, every other with one.
+// verboseBlock is what getblock at verbosity 3 reports for a fixture block.
 func verboseBlock(height int) map[string]any {
     var b = chainBlocks()[height]
     var amount = func(p core.Payment) map[string]any {
@@ -159,14 +132,10 @@ func txidAt(height uint32, index int) string {
     return strings.Repeat(string(rune('a'+height)), 63) + string(rune('0'+index))
 }
 
-// fakeChain is what the fake node calls itself. The fixture is a chain of its
-// own, so it is not mainnet — which matters, because richbuild undoes three
-// mainnet outputs that Core's UTXO set never held, and those heights are
-// ordinary blocks here.
+// fakeChain is the chain name the fake node reports.
 var fakeChain = "regtest"
 
-// fakeCore is the node the tool talks to, over JSON-RPC alone: the builds read
-// the chain through it and the lookups resolve transactions through it.
+// fakeCore is the JSON-RPC node the tool talks to.
 func fakeCore(t *testing.T, tip int) *httptest.Server {
     var srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         if r.URL.Path != "/" {
@@ -180,8 +149,8 @@ func fakeCore(t *testing.T, tip int) *httptest.Server {
     return srv
 }
 
-// hashOfHeight and heightOfHash are the fixture's stand-in for real hashes: the
-// height lives in the leading byte.
+// hashOfHeight and heightOfHash are the fixture's block hashes, which carry
+// the height in the leading byte.
 func hashOfHeight(height int) string {
     var raw = make([]byte, 32)
     raw[0] = byte(height)
@@ -193,28 +162,24 @@ func heightOfHash(hash string) int {
     return int(b[0])
 }
 
-// rpcCall is one request, whether it arrived alone or inside a batch. The id is
-// left untyped on purpose: a single call carries a string one and a batch
-// carries numbers, and decoding into an int would fail on the former.
+// rpcCall is one request, alone or inside a batch. Its id may be a string or a
+// number.
 type rpcCall struct {
     ID     any   `json:"id"`
     Method string        `json:"method"`
     Params []any `json:"params"`
 }
 
-// batchID is the numeric id a batch entry carries, which is what the reply must
-// be matched back by.
+// batchID is the numeric id of a batch entry.
 func batchID(v any) int {
     if n, ok := v.(float64); ok { return int(n) }
     return -1
 }
 
-// requests counts every request the fake has served, so a test can assert that
-// a pass which should read only files touched the node not at all. The builds
-// fetch blocks concurrently through it, so it is atomic.
+// requests counts the requests the fake node has served.
 var requests atomic.Int64
 
-// Core answers a batch — an array of requests — with an array of results.
+// rpcReply answers a single call, or a batch with an array of results.
 func rpcReply(t *testing.T, w http.ResponseWriter, r *http.Request, tip int) {
     requests.Add(1)
     var body, rerr = io.ReadAll(r.Body)
@@ -275,8 +240,8 @@ func answer(t *testing.T, req rpcCall, tip int) any {
     return out
 }
 
-// txDetail: block 1's transaction pays the address 20000 sat; block 2's spends
-// that and pays 10000 back as change, so the net is -10000.
+// txDetail is a fixture transaction as getrawtransaction reports it: block 1's
+// pays the address 20000 sat, block 2's spends that and pays 10000 back.
 func txDetail(txid string) map[string]any {
     var vout = func(addr string, btc float64) map[string]any {
         return map[string]any{"value": btc, "scriptPubKey": map[string]string{"address": addr}}
@@ -294,8 +259,7 @@ func txDetail(txid string) map[string]any {
     return map[string]any{"txid": txid, "time": 0}
 }
 
-// testIndex opens a fresh index through the tool's own openIndex, so the tests
-// run against the tables and pragmas a real run does.
+// testIndex opens a fresh index through openIndex.
 func testIndex(t *testing.T) {
     if err := openIndex(filepath.Join(t.TempDir(), "ai.db"), false); err != nil { t.Fatalf("open: %v", err) }
     t.Cleanup(func() {
@@ -333,10 +297,8 @@ func capture(t *testing.T, f func()) string {
     return string(out)
 }
 
-// The whole tool end to end: build the index from a fake node's blocks,
-// then list an address out of it over the fake's JSON-RPC.
-//
-// the funding transaction, then the spend that paid change back
+// An index built from the fake node lists the address's transactions and their
+// summary.
 func TestBuildThenList(t *testing.T) {
     testIndex(t)
     var srv = fakeCore(t, 3)
@@ -366,8 +328,7 @@ func TestBuildThenList(t *testing.T) {
     }
 }
 
-// A second build with nothing new must not redo work — the cursor is the whole
-// point of sharing the format with the bot.
+// A second build with nothing new reads no blocks again.
 func TestBuildResumesFromCursor(t *testing.T) {
     testIndex(t)
     var srv = fakeCore(t, 3)
@@ -379,8 +340,7 @@ func TestBuildResumesFromCursor(t *testing.T) {
     }
 }
 
-// An address the index has never seen says so rather than printing an empty
-// summary that reads like a real answer.
+// An address the index does not know is reported as such.
 func TestListUnknownAddress(t *testing.T) {
     testIndex(t)
     var srv = fakeCore(t, 3)
@@ -390,7 +350,7 @@ func TestListUnknownAddress(t *testing.T) {
     }
 }
 
-// a spend is a negative line, so a column of them sums to the balance
+// The figures, dates and ids of the listing are rendered as expected.
 func TestFormatting(t *testing.T) {
     if got := stamp(1634850000); got != "21 oct 2021 21:00" {
         t.Errorf("stamp = %q", got)
@@ -409,7 +369,7 @@ func TestFormatting(t *testing.T) {
     }
 }
 
-// an empty history has no activity range to report
+// The summary adds up the entries, and an empty history has no dates.
 func TestSummaryAndNet(t *testing.T) {
     var s summary
     s.add(entry{at: 1634850000, received: 20000})
@@ -441,12 +401,8 @@ func TestTook(t *testing.T) {
     }
 }
 
-// writeBlockFiles lays out a Core blocks directory: one blk file per group of
-// blocks, framed and obfuscated exactly as Core writes them, plus the xor.dat
-// that holds the key.
-//
-// Core preallocates, so the written records are followed by zeros — the
-// reader has to stop there rather than read them as a record
+// writeBlockFiles lays out a Core blocks directory: one obfuscated blk file
+// per group of blocks, padded with zeros, and the xor.dat key.
 func writeBlockFiles(t *testing.T, groups [][][]byte) string {
     var dir = t.TempDir()
     var key = []byte{0x66, 0xcb, 0x13, 0xcf, 0x57, 0x2a, 0x2e, 0x5f}
@@ -470,8 +426,7 @@ func writeBlockFiles(t *testing.T, groups [][][]byte) string {
     return dir
 }
 
-// chainFiles is the fixture as Core would store it: the same blocks the index is
-// built from, two per file.
+// chainFiles is the fixture as block files, two blocks per file.
 func chainFiles(t *testing.T) string {
     var blocks = serialChain()
     return writeBlockFiles(t, [][][]byte{
@@ -480,8 +435,8 @@ func chainFiles(t *testing.T) string {
     })
 }
 
-// The reader has to undo Core's obfuscation, follow the magic-and-length
-// framing, and stop at the padding rather than read it as a record.
+// The reader undoes the obfuscation, follows the framing, and stops at the
+// padding.
 func TestBlockReaderWalksAFile(t *testing.T) {
     var blocks = serialChain()
     var dir = writeBlockFiles(t, [][][]byte{{blocks[0], blocks[1], blocks[2]}})
@@ -509,8 +464,7 @@ func TestBlockReaderWalksAFile(t *testing.T) {
     if got != 3 { t.Errorf("read %d blocks, want 3", got) }
 }
 
-// A directory with no key file is an older node that wrote the blocks in the
-// clear, which an all-zero key expresses.
+// Without a key file the blocks are read as they are.
 func TestBlockReaderWithoutAKey(t *testing.T) {
     var dir = t.TempDir()
     if err := os.WriteFile(filepath.Join(dir, "blk00000.dat"), nil, 0600); err != nil {
@@ -523,12 +477,7 @@ func TestBlockReaderWithoutAKey(t *testing.T) {
     }
 }
 
-// Real blocks from a Bitcoin Core v31.1.0 regtest node, as its REST interface
-// served them serialized (/rest/block/<hash>.bin), with the per-transaction
-// output scripts Core itself reported via getblock verbosity 3 for the same
-// blocks. block102 has one coinbase and one spend; block103 has a coinbase and
-// two further spends chained off it. Parsing has to agree with the node exactly,
-// since a mismatch means silently missing or fabricating address history.
+// Two regtest blocks parse to the output scripts Core reported for them.
 func TestParseBlock(t *testing.T) {
     for _, c := range []struct {
         name  string
@@ -559,12 +508,8 @@ func hexLists(scripts [][]core.Payment) [][]string {
     return out
 }
 
-// The amounts too, over two more regtest blocks as REST served them
-// (testdata/block<h>.hex), against what getblock verbosity 3 reported for the
-// same blocks: genesis, whose coinbase pays a bare public key, and block 113,
-// whose second transaction spends P2PKH, P2SH, P2WPKH and taproot outputs at
-// once and pays an OP_RETURN. The addrindex package holds its RPC decoding to
-// these same outputs.
+// Two regtest blocks parse to the output amounts Core reported for them. They
+// cover every common script form.
 func TestParseBlockReadsAmounts(t *testing.T) {
     for height, want := range map[int][][]core.Payment{
         0: {{{Script: mustHex("4104678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5fac"), Sat: 5000000000}}},
@@ -587,14 +532,8 @@ func TestParseBlockReadsAmounts(t *testing.T) {
     }
 }
 
-// actbuild reads the block files, counts the transactions paying to each
-// address, and records the ones past the threshold.
-//
-// a threshold of 3: the fixture pays otherScript in four transactions (a
-// coinbase in each block plus one more) and payScript in two
-//
-// five: a coinbase paying otherScript in each of the four blocks, plus
-// block 2's transaction paying it as well
+// actbuild records the addresses whose paying transactions reach the
+// threshold.
 func TestActbuildCountsFromBlocks(t *testing.T) {
     testIndex(t)
     var opt = &options{limit: 1000, blocks: chainFiles(t), active: 3}
@@ -614,7 +553,7 @@ func TestActbuildCountsFromBlocks(t *testing.T) {
     }
 }
 
-// actbuild reads the files and nothing else — no index lookups, no node.
+// actbuild makes no requests to the node.
 func TestActbuildMakesNoNodeRequests(t *testing.T) {
     testIndex(t)
     var opt = &options{limit: 1000, blocks: chainFiles(t), active: 1}
@@ -631,8 +570,7 @@ func TestActbuildMakesNoNodeRequests(t *testing.T) {
     }
 }
 
-// A mistyped path must say so rather than be created: SQLite would otherwise
-// answer list with an empty index, which reads like a build that never ran.
+// list reports a database that does not exist rather than creating it.
 func TestListNeedsAnExistingDatabase(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "absent.db")
     if err := openIndex(path, true); err == nil {
@@ -642,7 +580,7 @@ func TestListNeedsAnExistingDatabase(t *testing.T) {
     if _, err := os.Stat(path); err == nil { t.Error("the missing database was created") }
 }
 
-// It does not need the index at all, so an empty one must not stop it.
+// actbuild works with an empty index.
 func TestActbuildNeedsNoIndex(t *testing.T) {
     testIndex(t)
     var opt = &options{limit: 1000, blocks: chainFiles(t), active: 1}
@@ -655,7 +593,7 @@ func TestActbuildNeedsNoIndex(t *testing.T) {
     }
 }
 
-// actbuild has no source without it, so it must say so rather than scan nothing.
+// actbuild without a blocks directory is an error.
 func TestActbuildNeedsABlocksDirectory(t *testing.T) {
     var _, err = blockFiles(t.TempDir())
     if err == nil {
@@ -663,12 +601,7 @@ func TestActbuildNeedsABlocksDirectory(t *testing.T) {
     }
 }
 
-// The progress line carries a rate and, while there is chain left, an estimate.
-//
-// 100 blocks of 1000 done in 10s: 200 addr/sec, 900 blocks left at 10
-// blocks/sec is 90 seconds
-//
-// at the tip there is nothing left to estimate
+// The progress line has a rate, and an ETA until the tip is reached.
 func TestProgressReportsRateAndETA(t *testing.T) {
     var started = time.Now().Add(-10 * time.Second)
     var got = progress(started, 1, 100, 1000, 2000)

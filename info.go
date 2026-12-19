@@ -18,10 +18,9 @@ import "bitnsbot/core"
 import "bitnsbot/logging"
 import "bitnsbot/rates"
 
-// info looks arg up. A bare /info puts the chat in the chats.Info state, so the
-// next plain message it sends is the argument; one with an argument takes the
-// state away, so a lookup that arrived another way — a tapped button — leaves
-// nothing pending.
+// info handles /info: it classifies arg as a transaction or block hash, a
+// height or an address, and replies with its details. Without an argument it
+// asks for one and leaves the chat waiting for it.
 func info(platform string, chat int64, arg string) {
     if arg == "" {
         if err := chats.SetState(platform, chat, chats.Info); err != nil { logging.Err("chat %d state: %v", chat, err) }
@@ -52,11 +51,9 @@ func info(platform string, chat int64, arg string) {
     address(ctx, platform, chat, arg)
 }
 
-// txData is everything one transaction is described by: the lines /info
-// prints, the ids those lines turn into buttons, the node's own spelling of
-// the txid, whether it is confirmed, and the two sides of the app's
-// input/output flow. txPairs fills it; the bot's reply and the Mini App's
-// transaction page read the same values, so the two cannot drift apart.
+// txData describes one transaction: the lines /info prints, the ids that
+// become buttons, the txid, whether it is confirmed, and the two sides of the
+// app's flow.
 type txData struct {
     pairs     [][2]string
     ids       []string
@@ -68,13 +65,8 @@ type txData struct {
     outCount  int
 }
 
-// txPairs builds the lines a transaction is described by, plus the ids the bot
-// turns into buttons, the node's own spelling of the txid, whether the
-// transaction is confirmed, and the app's input/output flow parts.
-//
-// only the ids the text actually shows get buttons — compactAddrs truncates
-// to shownAddrs with a trailing "...", and a button for something the reader
-// cannot see in the message would be a puzzle rather than a shortcut
+// txPairs builds the description of a transaction, shared by the bot's reply
+// and the app's page. Only ids the text shows are returned for buttons.
 func txPairs(ctx context.Context, lang string, txid string) (txData, bool) {
     var out txData
     var estimates = map[string]string{
@@ -156,19 +148,10 @@ func transaction(ctx context.Context, platform string, chat int64, txid string) 
     send(platform, chat, i18n(platform, chat).Sprintf("Transaction <code>%s</code>\n\n<pre>%s</pre>", d.canonical, joinAlign(d.pairs)), d.ids)
 }
 
-// txInputs reports a transaction's fee, the addresses it spends from and the
-// amount of each input — addresses and amounts in input order (the addresses for
-// the /info listing and the app's flow), and the amounts also summed per address
-// as spent (which is how the watch notifier learns an address is *sending*, the
-// counterpart to the receiving addresses it reads straight off the outputs).
-//
-// Core hands the prevouts over inline at getrawtransaction verbosity 2, so a
-// confirmed transaction needs no extra calls at all — the bounded prevout
-// fan-out btcd forced on us is gone. That only holds for confirmed transactions
-// though: a mempool transaction has no undo data, so Core omits both fee and
-// prevout there and each input's previous transaction still has to be fetched.
-// A fetch failure yields ok=false, so the reply degrades to "unavailable"
-// rather than showing a wrong fee.
+// txInputs returns a transaction's fee, its input addresses and amounts in
+// input order, and the amounts summed per address. Confirmed transactions
+// carry their prevouts; for mempool ones they are fetched. ok is false when a
+// fetch failed.
 func txInputs(ctx context.Context, tx *core.Transaction) (fee int64, addrs []string, sats []int64, spent map[string]int64, ok bool) {
     spent = make(map[string]int64)
     var inSum int64
@@ -189,9 +172,8 @@ func txInputs(ctx context.Context, tx *core.Transaction) (fee int64, addrs []str
     return fetchInputs(ctx, tx)
 }
 
-// fetchInputs is the mempool path: without undo data Core cannot supply prevouts,
-// so they are fetched concurrently (bounded, the same pattern the btcd client
-// used) and the fee derived from inputs − outputs.
+// fetchInputs is txInputs for a mempool transaction: it fetches the previous
+// transactions concurrently and derives the fee from inputs less outputs.
 func fetchInputs(ctx context.Context, tx *core.Transaction) (fee int64, addrs []string, sats []int64, spent map[string]int64, ok bool) {
     var ids = map[string]bool{}
     for _, in := range tx.Vin {
@@ -263,19 +245,15 @@ func outputAddrs(tx *core.Transaction) []string {
 
 func addressOf(v core.Vout) string { return addressOfScript(v.ScriptPubKey) }
 
-// addressOfScript names the address an output pays. Core reports a single
-// "address" field; the plural "addresses" array btcd used (and old Core versions
-// emitted for bare multisig) is gone, so there is only the one field to read.
+// addressOfScript names the address an output pays, or a placeholder when it
+// has none.
 func addressOfScript(s core.ScriptPubKey) string {
     if s.Address != "" { return s.Address }
     return "(non-standard)"
 }
 
-// compactAddrs joins shortened addresses, showing at most the first three with a
-// trailing "..." when there are more.
-// shownAddrs is how many of a transaction's input/output addresses a reply
-// lists. The buttons use it too, so every id with a button is an id the reader
-// can actually see in the text.
+// shownAddrs is how many of a transaction's input or output addresses a reply
+// lists.
 const shownAddrs = 3
 
 func compactAddrs(addrs []string) string {
@@ -312,19 +290,12 @@ func block(ctx context.Context, platform string, chat int64, height int64) {
     send(platform, chat, formatBlock(bi, chatLang(platform, chat)), nil)
 }
 
-// addrTxLimit bounds how many of an address's transactions are resolved for the
-// stats, the same cap (and the same trailing "+") the btcd path applied to
-// searchrawtransactions. The index itself stores the full history; this only
-// bounds the work one /info reply does.
+// addrTxLimit bounds how many of an address's transactions are resolved for
+// its statistics.
 var addrTxLimit = 10000
 
-// addressHistory turns an address's index touches into resolved transactions.
-// The index stores (height, txIndex) rather than txids — which is what lets it
-// spend 10 bytes per touch instead of 32 — so resolving means reading each
-// block's txid list once (getblock verbosity 1) and then the transactions
-// themselves at verbosity 2, where Core supplies the prevouts and fee inline.
-// Both stages are concurrent and bounded, the same pattern the rest of the bot
-// uses. complete is false when the cap or the caller's deadline cut it short.
+// addressHistory resolves an address's index touches into transactions,
+// concurrently. complete is false when the cap or the deadline cut it short.
 func addressHistory(ctx context.Context, script []byte) (txs []*core.Transaction, complete bool) {
     var touches, capped = addrindex.Lookup(script, 10000)
     if len(touches) == 0 { return nil, !capped }
@@ -378,20 +349,12 @@ func addressHistory(ctx context.Context, script []byte) (txs []*core.Transaction
     return txs, !capped && !failed && ctx.Err() == nil
 }
 
-// addrTxBatch is how many transaction views one batch holds: the first batch is
-// part of the address page, and each scroll appends another.
+// addrTxBatch is how many transactions one batch of the address page holds.
 const addrTxBatch = 5
 
-// addressTxViews resolves one batch of an address's transactions for the app's
-// transaction views, newest first. from is how many views the reader has
-// already been shown, so the batch is the addrTxBatch transactions before that
-// point in history. The scan starts at the block the address last appeared in
-// — its statistics record's last-activity time, turned into a height through
-// the blocks table — rather than at the tip, and reads the index backwards from
-// there. One touch more than the batch is fetched as a sentinel: if it is
-// there, there is a page after this one. ok is false when the address is not
-// valid or the lookup failed — a different answer from a valid address with no
-// transactions, which is an empty batch.
+// addressTxViews resolves one batch of an address's transactions, newest
+// first, skipping the from already shown. ok is false when the address is
+// invalid or the lookup failed.
 func addressTxViews(ctx context.Context, lang, addr string, from int) (views []app.Tx, more, ok bool) {
     var ai, err = core.ValidateAddress(ctx, addr)
     if err != nil || !ai.IsValid { return nil, false, false }
@@ -413,11 +376,8 @@ func addressTxViews(ctx context.Context, lang, addr string, from int) (views []a
     return views, more, true
 }
 
-// txStartHeight is where the address index scan for an address begins: the
-// block holding its last activity, read from its statistics record. A record
-// is only trusted when the statistics scan has kept up with the index —
-// otherwise the newest indexed touches are not in it yet, and the scan starts
-// from the tip instead.
+// txStartHeight is the block an address's index scan starts from: the one of
+// its last activity when its statistics are current, otherwise the tip.
 func txStartHeight(addr string) uint32 {
     var s, ok = addrstat.Get(addr)
     if !ok || s.Last <= 0 { return 0 }
@@ -428,10 +388,7 @@ func txStartHeight(addr string) uint32 {
     return 0
 }
 
-// resolveTouches turns index touches into their transactions, newest first. The
-// touches are already a small newest-first window, so only those blocks are
-// read — getblock for each height, then getrawtransaction for each txid — the
-// same bounded fan-out the rest of the bot uses.
+// resolveTouches turns index touches into their transactions, newest first.
 func resolveTouches(ctx context.Context, touches []addrindex.Touch) []*core.Transaction {
     if len(touches) == 0 { return nil }
     var byHeight = map[uint32][]uint16{}
@@ -493,14 +450,8 @@ func resolveTouches(ctx context.Context, touches []addrindex.Touch) []*core.Tran
     return out
 }
 
-// txView builds one transaction view for an address page: when it happened,
-// what the address gained or lost in it, and the addresses on both sides. The
-// amount is the net move for this address — the sum of the outputs paying it
-// minus the sum of the inputs it spent — signed so a glance shows the
-// direction, and it switches from sats to BTC at the same threshold the rest
-// of the app uses — 0.05 BTC — with the dollar value under it the same
-// historical approximation amountLine prints, at the rate nearest the
-// transaction's own time.
+// txView builds one transaction for an address page: its time, the address's
+// net gain or loss with a USD estimate, and the addresses on both sides.
 func txView(tx *core.Transaction, addr, lang string) app.Tx {
     var delta int64
     for _, v := range tx.Vout {
@@ -537,30 +488,25 @@ func txView(tx *core.Transaction, addr, lang string) app.Tx {
     return v
 }
 
-// cardAddrs caps each side of a transaction card on the address page, so a
-// card for a transaction with hundreds of inputs or outputs still fits the
-// screen; the rest is a trailing "...". The transaction's own details page
-// lists every address.
+// cardAddrs caps how many addresses each side of a transaction card shows.
 const cardAddrs = 20
 
-// inputPart names one input's address the same way the rest of the bot does; a
-// coinbase has none, and a missing prevout reads as the non-standard
-// placeholder rather than as an address nothing can open.
+// inputPart is one input's address; a coinbase or a missing prevout gets a
+// placeholder.
 func inputPart(in core.Vin) app.FlowPart {
     if in.PrevOut == nil { return app.FlowPart{Text: "(non-standard)"} }
     return addrPart(in.PrevOut.ScriptPubKey.Address)
 }
 
-// addrPart is one address on either side of a transaction flow: clickable when
-// it is an address, plain text when it is not.
+// addrPart is one address of a transaction flow, a link only when it is an
+// address.
 func addrPart(a string) app.FlowPart {
     if a == "" || a == "(non-standard)" { return app.FlowPart{Text: "(non-standard)"} }
     return app.FlowPart{Text: short(a), Id: a}
 }
 
-// usdRate is the rate a transaction flow's USD estimates use: the rate nearest
-// a confirmed transaction's time, or the latest stored rate for a mempool one,
-// which has no confirmed time to look a historical rate up at.
+// usdRate is the rate a transaction's USD estimates use: the one nearest its
+// time, or the latest for a mempool transaction.
 func usdRate(at time.Time, current bool) (float64, bool) {
     if current { return rates.Last() }
     var rate, ok = rates.At(at)
@@ -568,20 +514,15 @@ func usdRate(at time.Time, current bool) (float64, bool) {
     return rate, true
 }
 
-// flowAmount formats the amount one side of a transaction flow moved: amountText's
-// sats/BTC figure with the dollar value in-line when a rate is known, the way
-// amountLine prints the bot's own Amount row. The rate is computed once per
-// transaction, so every address of one flow reads the same price.
+// flowAmount formats one amount of a transaction flow, with its USD value when
+// a rate is known.
 func flowAmount(sat int64, rate float64, rateOK bool, lang string) string {
     if !rateOK { return amountText(sat, lang) }
     return amountText(sat, lang) + " (≈ " + usd(sat, rate) + ")"
 }
 
-// addressStats sums an address's on-chain history from its transactions: total
-// received (outputs paying it), total sent (inputs spending from it), fees on its
-// outgoing transactions, and the earliest/latest confirmed transaction times.
-// Confirmed transactions carry their prevouts and fee from Core directly, so both
-// the sending side and the fee read straight off the transaction.
+// addressStats sums an address's transactions: total received, total sent,
+// fees of its outgoing transactions, and the first and last transaction times.
 func addressStats(txs []*core.Transaction, addr string) (received, sent, fees int64, firstT, lastT int64) {
     for _, tx := range txs {
         for _, v := range tx.Vout {
@@ -603,10 +544,8 @@ func addressStats(txs []*core.Transaction, addr string) (received, sent, fees in
     return
 }
 
-// statPairs renders a stored record into the same lines, in the same order, that
-// the live path builds — the two answers must not be told apart by their shape,
-// only by how long they took. The transaction count carries no trailing "+":
-// this history is whole, which is the point of gathering it.
+// statPairs renders a stored statistics record into the lines an address is
+// described by.
 func statPairs(addr string, s addrstat.Stat, lang string) [][2]string {
     var pairs = [][2]string{
         {i18nl(lang).String("Type"), addrTypeText(s.Type, addr)},
@@ -625,11 +564,8 @@ func statPairs(addr string, s addrstat.Stat, lang string) [][2]string {
     return pairs
 }
 
-// addrTypeText names an address form the way the Type line has always read. The
-// stored records keep the form itself (what addrindex.Decode reports), so the
-// wording is decided here, at the one place that displays it — and a record
-// written without one, which is how an address put into the bucket by hand
-// arrives, is named from the address instead, the form being a property of it.
+// addrTypeText names an address form for the Type line. An empty kind is
+// worked out from the address.
 func addrTypeText(kind, addr string) string {
     if kind == "" { _, kind, _ = addrindex.Decode(addr) }
     switch kind {
@@ -640,19 +576,9 @@ func addrTypeText(kind, addr string) string {
     return "standard (P2PKH)"
 }
 
-// addrPairs builds the lines an address is described by. valid is false when the
-// node says it is not an address at all, which is a different answer from the
-// lookup itself failing. Shared with the Mini App's address page.
-//
-// An address the statistics collector follows is answered from its record and
-// nothing else happens: no validateaddress, no history to resolve, no node at
-// all. Those are the addresses the ranked lists make reachable by tapping, and
-// they are the ones the live path below serves worst — the busiest holds
-// millions of transactions against its cap of ten thousand.
-//
-// the same classifier the stored records are typed by, so an address reads
-// the same whether it is answered from one or looked up live; a form it
-// cannot decode falls back to what the node says about it
+// addrPairs builds the lines an address is described by, from its stored
+// statistics when there are any and otherwise from the index and the node.
+// valid is false when it is not an address.
 func addrPairs(ctx context.Context, lang string, addr string) ([][2]string, bool, error) {
     if s, ok := addrstat.Get(addr); ok { return statPairs(addr, s, lang), true, nil }
     if !core.Enabled() { return nil, false, errors.New("no node configured") }
@@ -718,13 +644,8 @@ func minerName(name, lang string) string {
     return name
 }
 
-// formatBlock renders a cached block record as the /info block reply.
-// blockPairs builds the label/value lines a block is described by. Shared with
-// the Mini App's block details page, so the two cannot drift apart. A pair with
-// an empty value is a heading ("Fees", "Tx sizes"), not a field.
-//
-// a size, not a fee: Russian declines the two differently, so this is its
-// own key rather than the "average" the fee line above uses
+// blockPairs builds the label/value lines a block is described by. A pair with
+// an empty value is a heading.
 func blockPairs(bi *blocks.Info, lang string) [][2]string {
     var difficulty = metric(bi.Difficulty, 2)
     var pairs = [][2]string{

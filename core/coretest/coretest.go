@@ -1,8 +1,5 @@
-// Package coretest stands in for Bitcoin Core in tests. Core speaks plain HTTP
-// request/response with no websocket and no server-pushed notifications, so
-// there is no upgrade handshake to fake and no connection to keep alive:
-// notifications arrive over ZMQ, and tests drive those by calling the handlers
-// directly.
+// Package coretest stands in for Bitcoin Core in tests: a JSON-RPC server over
+// plain HTTP.
 package coretest
 
 import "encoding/json"
@@ -11,13 +8,11 @@ import "net/http/httptest"
 import "testing"
 import "bitnsbot/core"
 
-// Responder answers one JSON-RPC call: the method and its positional params in,
-// the result or the node's error out.
+// Responder answers one JSON-RPC call with a result or the node's error.
 type Responder func(method string, params []any) (any, error)
 
 // Server is a node answering through respond. It checks basic auth as
-// testuser/testpass and reports a method error in the body with HTTP 500, the
-// way Core does, so the client is held to reading the body either way.
+// testuser/testpass and reports a method error in the body with HTTP 500.
 func Server(t testing.TB, respond Responder) *httptest.Server {
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         if user, pass, ok := r.BasicAuth(); !ok || user != "testuser" || pass != "testpass" {
@@ -47,15 +42,14 @@ func Server(t testing.TB, respond Responder) *httptest.Server {
     return server
 }
 
-// Use points the core package at server for the rest of the test, and leaves no
-// node configured once it is over.
+// Use points the core package at server for the rest of the test.
 func Use(t testing.TB, server *httptest.Server) {
     t.Helper()
     if err := core.Init(server.URL, "testuser", "testpass", ""); err != nil { t.Fatalf("core: %v", err) }
     t.Cleanup(core.Reset)
 }
 
-// Start is Server and Use together, which is what nearly every test wants.
+// Start is Server and Use together.
 func Start(t testing.TB, respond Responder) *httptest.Server {
     t.Helper()
     var server = Server(t, respond)

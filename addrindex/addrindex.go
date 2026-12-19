@@ -1,48 +1,12 @@
-// Package addrindex is a compact address→transactions index, built because
-// Bitcoin Core (unlike btcd's --addrindex) has no address index at all and the
-// bot's /info <address> history stats need one.
+// Package addrindex is a compact address→transactions index over the chain,
+// which Bitcoin Core does not have. It records a touch, a block height and
+// transaction index, for every output paying a script and every input spending
+// from it.
 //
-// The scheme follows electrs/bindex-rs — hash each scriptPubKey, keep only a
-// short prefix, and record one entry per "touch" (an address appearing in an
-// output, or in a spent input) — but the *storage layout* is a B-tree's, not
-// RocksDB's, and that difference is the whole design.
-//
-// bindex stores one RocksDB row per touch, keyed `scriptHashPrefix(8) +
-// globalTxNum(4)` with an empty value. That works because an LSM tree shares key
-// prefixes across sorted runs and compresses them. A B-tree — bbolt's, which this
-// was first built on, or SQLite's, which holds it now — neither compacts nor
-// compresses, and every key pays a per-row page cost.
-//
-// A first attempt keyed the index by address, with the value an append-only list
-// of that address's touches, on the theory that the per-key cost would amortize
-// across repeated touches. Measured against real mainnet blocks it did not:
-// 71% of addresses are touched exactly once and 96% no more than twice, so there
-// was almost nothing to amortize, and the real cost came out at ~133 bytes per
-// address — against 30 bytes of actual content — for a projected 150-250 GB.
-//
-// So addresses are not keyed individually at all. Touches are **sharded**: the
-// key is the first two bytes of the script hash plus a block-range number, and
-// the value is the packed run of every touch in that shard and range. That gives
-// tens of millions of keys instead of over a billion, so per-key overhead stops
-// mattering, and the cost falls to the ~10 bytes per touch the data actually
-// needs (about 60 GB for mainnet's ~6.2 billion touches).
-//
-// Two further properties fall out of sharding, both of which the keyed-by-address
-// layout lacked:
-//   - Writes are **append-only**. Each (shard, range) value is written once, when
-//     that range of blocks is indexed, and never rewritten. The earlier layout
-//     rewrote an address's whole value on every touch, which is why it needed a
-//     history cap to avoid quadratic rewrites on exchange-hot addresses. That cap
-//     is gone; history is now complete.
-//   - A lookup is one contiguous scan of the primary key. Keys sort by shard
-//     first, so all of one shard's ranges sit together in the tree.
-//
-// Two deliberate consequences, both matching what the btcd path already did:
-//   - The 8-byte script-hash prefix can collide, so a reader must confirm each
-//     resolved transaction actually involves the address (post-filtering).
-//   - A touch stores (height, txIndex), not bindex's global tx number, which
-//     avoids a second txNum→txid index: it resolves straight to a txid via one
-//     getblock at verbosity 1.
+// Touches are sharded: a row's key is the first two bytes of the script's hash
+// and a block range, and its value the packed run of every touch there. Only
+// an 8-byte hash prefix is kept, so a reader must confirm that a resolved
+// transaction involves the address.
 package addrindex
 
 import "bytes"
@@ -59,50 +23,33 @@ import "bitnsbot/cursors"
 import "bitnsbot/logging"
 import "bitnsbot/progress"
 
-// db is the database holding the `addrindex` table, and the cursors table the
-// build keeps its place in: the bot's own, or the file tools/addrindex builds.
+// db is the database holding the index and the cursors table.
 var db *sql.DB
 
-// prefixLen is the script-hash prefix width, the same 8 bytes bindex uses: wide
-// enough that collisions are astronomically rare, narrow enough to stay small.
-// The first shardLen bytes select the shard; the rest is stored per touch to
-// tell apart the addresses sharing that shard.
+// prefixLen is how many bytes of the script hash are kept. The first shardLen
+// select the shard; the rest are stored with each touch.
 const prefixLen = 8
 const shardLen = 2
 const remainderLen = prefixLen - shardLen
 
-// rangeBlocks is how many blocks share one key. It trades three things at once:
-// the number of keys (fewer is less overhead), how much a lookup must read (one
-// key per range per shard), and how much memory a backfill chunk holds before
-// flushing. 1000 keeps a range's height offset inside a uint16, matches the
-// backfill chunk size so each key is written exactly once, and puts a mainnet
-// lookup at roughly a megabyte.
+// rangeBlocks is how many blocks share one key.
 const rangeBlocks = 1000
 
 // entryLen is one packed touch: the script hash's remaining bytes, the block's
 // offset within the range, and the transaction's index in that block.
 const entryLen = remainderLen + 2 + 2
 
-// Touch is one appearance of an address in the chain: an output paying it or an
-// input spending from it, located by block height and the transaction's index in
-// that block.
+// Touch is one appearance of an address in the chain: a block height and the
+// transaction's index in that block.
 type Touch struct {
     Height  uint32
     TxIndex uint16
 }
 
-// Init stores the handle and creates the two tables when they are missing:
-// `addrindex`, the index up to the build's cursor, and `recaddrindex`, the newest
-// blocks above it, staged one row per (shard, block) so a block a reorg
-// disconnects can still be taken out (see Rollback). The cursors package has to
-// be given the same handle first, since the build's place is a row of its table
-// under cursors.AddrIndex.
-//
-// recaddrindex's shard is the 2-byte shard alone, and its block the height, so
-// an address's staged touches are a prefix of the primary key. Its data is
-// packed exactly as addrindex's is, which is what lets a fold append it to the
-// range key unchanged. Every block read has a row, if only the one under shard
-// -1 that marks it read: a block touching no script would otherwise look unread.
+// Init stores the handle and creates the tables when they are missing:
+// addrindex, the index up to the cursor, and recaddrindex, the newest blocks
+// above it, one row per shard and block. Every staged block also has a marker
+// row under shard -1. cursors.Init must be called first.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -117,19 +64,15 @@ func Init(handle *sql.DB) error {
     return nil
 }
 
-// Prefix is the index prefix for a scriptPubKey: the first prefixLen bytes of
-// its SHA-256, the same script hash electrs derives (before its display
-// reversal).
+// Prefix is the index prefix of a scriptPubKey: the first prefixLen bytes of
+// its SHA-256.
 func Prefix(script []byte) []byte {
     var sum = sha256.Sum256(script)
     return sum[:prefixLen]
 }
 
-// key is the storage key for a shard and block range: the 2-byte shard above the
-// 4-byte range index, read as one integer, so every range of one shard sorts
-// together and in order and a lookup is a single contiguous scan. These are the
-// six bytes the index's bbolt key held, big-endian, which is what keeps an index
-// migrated from bbolt readable.
+// key is the storage key for a shard and block range: the 2-byte shard above
+// the 4-byte range index.
 func key(prefix []byte, rangeIndex uint32) int64 {
     return int64(binary.BigEndian.Uint16(prefix[:shardLen]))<<32 | int64(rangeIndex)
 }
@@ -147,14 +90,8 @@ func encodeEntry(prefix []byte, t Touch) []byte {
 // errNoInit is what a write to an index nobody opened returns.
 var errNoInit = errors.New("addrindex: not initialised (Init was not called)")
 
-// merge folds a chunk of touches into the index in one transaction, the build's
-// path for every block deeper than `recent`. Touches are grouped by (shard,
-// range) and appended to that key's packed run (write). It holds mu, so a
-// Rollback cannot judge a block against a cursor this is about to move.
-//
-// Not a silent no-op: a write path that reports success while discarding
-// everything is how a missing Init went unnoticed through a whole chain
-// backfill. Reads may degrade quietly; writes must not.
+// merge appends a chunk of touches to the index and moves the cursor to
+// height, in one transaction.
 func merge(touches map[string][]Touch, height int) error {
     if db == nil { return errNoInit }
     var grouped = make(map[int64][]byte)
@@ -169,19 +106,9 @@ func merge(touches map[string][]Touch, height int) error {
     return write(grouped, height)
 }
 
-// write appends each key's entries to its packed run, one statement per key, and
-// moves the cursor to height, in one transaction. When a chunk covers whole
-// ranges each key is written once and never rewritten; appending only happens
-// where a resumed build or a fold picks up mid-range. Whatever recaddrindex holds
-// at or below height is deleted in the same transaction, those blocks being
-// counted in addrindex now. The caller holds mu.
-//
-// The `cast` is load-bearing: SQLite's `||` is byte-exact over blobs, NULs
-// included, but its result is TEXT, so without it the column's type drifts from
-// what the schema says it is.
-//
-// The batch and the cursor commit together: a run that is written and a place
-// that is not would be counted twice on the next pass.
+// write appends each key's entries to its packed run, deletes the staged
+// blocks up to height and moves the cursor there, in one transaction. The cast
+// keeps the column a blob, since || yields text. The caller holds mu.
 func write(grouped map[int64][]byte, height int) error {
     var tx, err = db.Begin()
     if err != nil { return err }
@@ -202,11 +129,9 @@ func write(grouped map[int64][]byte, height int) error {
 }
 
 // shardRows hands each packed run of one shard to each, with the height its
-// offsets count from, until each returns false: addrindex's ranges up to the key
-// top, then recaddrindex's staged blocks up to the height topBlock — or, when
-// desc, the staged blocks newest first and then the ranges. Each of the two
-// queries walks its table's primary key, and both run in one read transaction,
-// so a fold moving blocks from one table to the other cannot be seen half done.
+// offsets count from, until each returns false. It walks the ranges up to top
+// and then the staged blocks up to topBlock, or the reverse when desc, in one
+// read transaction.
 func shardRows(prefix []byte, desc bool, top, topBlock int64, each func(base uint32, v []byte) bool) error {
     var tx, err = db.Begin()
     if err != nil { return err }
@@ -245,12 +170,8 @@ func shardRows(prefix []byte, desc bool, top, topBlock int64, each func(base uin
     return nil
 }
 
-// Lookup returns an address's touches, oldest first, and whether the result hit
-// limit (so the caller can flag partial history). A shard's ranges are the
-// integer keys from shard<<32 to the next shard's, so one scan of the primary key
-// reads them in order, and the shard's staged blocks follow, keeping only the
-// entries whose stored remainder matches, since a shard holds every address
-// whose hash starts with the same two bytes.
+// Lookup returns an address's touches, oldest first, and whether the result
+// hit limit.
 func Lookup(script []byte, limit int) (touches []Touch, capped bool) {
     if db == nil { return nil, false }
     var prefix = Prefix(script)
@@ -273,18 +194,9 @@ func Lookup(script []byte, limit int) (touches []Touch, capped bool) {
     return touches, capped
 }
 
-// LookupFrom returns up to n of an address's most recent touches at or below
-// height, newest first. The staged blocks are read newest first and then the
-// shard's ranges in reverse, starting at the one holding height, so the rows
-// arrive newest first already; only the entries inside one value, which are
-// stored oldest first, are walked back to front. Nothing is gathered and then
-// reversed whole. The scan stops once n+1 touches are collected, so a very
-// active address does not force reading its whole history. capped is true when
-// older touches remain behind the ones returned.
-//
-// The range holding height is the scan's upper bound, not its lower one: the
-// ranges wanted are that one and every one below it. A height of 0 means no
-// bound, so the scan starts at the shard's newest staged block.
+// LookupFrom returns up to n of an address's touches at or below height,
+// newest first; height 0 means no bound. capped is true when older ones
+// remain.
 func LookupFrom(script []byte, height uint32, n int) (touches []Touch, capped bool) {
     if db == nil { return nil, false }
     var prefix = Prefix(script)
@@ -316,9 +228,8 @@ func LookupFrom(script []byte, height uint32, n int) (touches []Touch, capped bo
     return touches, capped
 }
 
-// Height is the newest block the index includes: the highest block staged in
-// recaddrindex, or the cursor when nothing is staged. False when nothing has
-// been indexed at all.
+// Height is the newest block the index includes, staged ones counted. ok is
+// false when nothing has been indexed.
 func Height() (h int, ok bool) {
     if db != nil {
         var staged sql.NullInt64
@@ -330,17 +241,10 @@ func Height() (h int, ok bool) {
     return int(v), found
 }
 
-// chunkSize bounds how many blocks are merged into the index per
-// transaction, the same reasoning as the miners collector: catching up hundreds
-// of thousands of blocks must not build one giant transaction, and a crash
-// mid-catch-up should resume from the last flushed chunk, not the beginning. A
-// package var so tests shrink it.
+// chunkSize bounds how many blocks are merged into the index per transaction.
 var chunkSize int = 1000
 
-// Build catches the index up to the current tip and returns. tools/addrindex
-// calls it directly, so a command-line build and the bot's own catch-up advance
-// the same cursor through the same chunking; the bot itself goes through Update,
-// whose tip its caller has already fetched.
+// Build catches the index up to the current tip and returns.
 func Build() error {
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
     defer cancel()
@@ -349,23 +253,9 @@ func Build() error {
     return Update(int64(count))
 }
 
-// Update advances the index from its cursor to tip and returns. The bot's one
-// index catch-up goroutine calls it — blocks, miner statistics, addrindex,
-// addrstat, addrbal, in that order — after fetching the tip once, so a
-// genesis-to-tip build on a fresh index is a multi-hour, one-time cost paid the
-// same way every other index pays its own catch-up.
-//
-// Three stages. First the staged blocks straight on from the cursor are folded
-// into addrindex, as far as tip less `recent` (fold). Then every block from the
-// cursor to tip less `recent` is read and merged straight into addrindex in
-// chunks, staging nothing — the bulk of a first build, which a block a
-// transaction would make many times slower. Last the newest `recent` blocks are
-// staged in recaddrindex one block at a time (record), a height already staged
-// skipped, so a block a reorg disconnects can still be taken out (Rollback).
-//
-// A chunk merge deletes whatever is staged at or below it in the same
-// transaction, so a block staged by an earlier pass and read again here — after
-// a gap the fold stopped at — is not counted twice.
+// Update advances the index from its cursor to tip. It folds the staged blocks
+// that are deep enough, merges the missing ones in chunks, and stages the
+// newest recent blocks one by one.
 func Update(tip int64) error {
     if db == nil { return errNoInit }
     var ctx, cancel = context.WithTimeout(context.Background(), 6*time.Hour)
@@ -417,12 +307,8 @@ func blocksMsg(from, to int64) string {
     return fmt.Sprintf("blocks %d..%d", from, to)
 }
 
-// indexBlock extracts every touch in one block into the running chunk map: every
-// output's script is a funding touch, every spent prevout's script a spending
-// touch. Both are gathered per transaction and deduplicated there, so a
-// transaction touching the same address more than once — two outputs to one
-// address, or an address appearing in both an input and an output of the same
-// transaction — is recorded once.
+// indexBlock adds every touch in one block to touches, one per transaction and
+// script.
 func indexBlock(touches map[string][]Touch, height uint32, blk core.Block) {
     for txIndex, tx := range blk.Txs {
         var seen = map[string]bool{}
@@ -437,16 +323,9 @@ func indexBlock(touches map[string][]Touch, height uint32, blk core.Block) {
     }
 }
 
-// Balances returns every change one block makes to a script's balance: each
-// output pays its own script, and each spent prevout takes back out of the
-// script it was paid to. Nothing else moves value on the chain, so adding these
-// up from genesis to a height leaves exactly what every script holds at that
-// height — the UTXO set, aggregated by script.
-//
-// The list is flat, in block order, and deliberately not deduplicated: a script
-// paid twice is paid twice, and a caller summing into its own table wants both.
-// Nor is an amount ever dropped, so a block's changes sum to the subsidy its
-// miner claimed. tools/addrindex's richbuild is the caller.
+// Balances returns every change one block makes to a script's balance, in
+// block order: outputs add to their scripts and spent prevouts take away.
+// Changes to the same script are not combined.
 func Balances(blk core.Block) []core.Payment {
     var n int
     for _, tx := range blk.Txs { n += len(tx.Outputs) + len(tx.Spent) }
@@ -460,35 +339,26 @@ func Balances(blk core.Block) []core.Payment {
     return out
 }
 
-// recent is how many of the newest blocks below the tip Update leaves staged in
-// recaddrindex rather than merging into addrindex — the depth of reorg Rollback
-// can undo. A package var so tests can lower it.
+// recent is how many of the newest blocks stay staged, and so how deep a reorg
+// Rollback can undo.
 var recent = 10
 
-// mergeBlocks is how many staged blocks one fold moves into addrindex in one
-// transaction. A package var so tests shrink it.
+// mergeBlocks is how many staged blocks one fold moves into addrindex.
 var mergeBlocks int64 = 100
 
-// mu serialises moving the cursor (merge, fold) with Rollback and with record,
-// so a disconnected block cannot be deleted between a fold choosing it and
-// folding it, and a block cannot be staged below a cursor that just passed it.
+// mu serialises the writes that move the cursor or stage a block with
+// Rollback.
 var mu sync.Mutex
 
-// holds reports whether recaddrindex holds block h — every block staged has a
-// row, if only the marker under shard -1.
+// holds reports whether block h is staged.
 func holds(h int64) (bool, error) {
     var have bool
     var err = db.QueryRow("select exists (select 1 from recaddrindex where block = ?)", h).Scan(&have)
     return have, err
 }
 
-// record reads block h and stages its touches in recaddrindex, one row per shard
-// it touches plus the marker under shard -1, in one transaction. Whatever an
-// earlier write left under h is replaced, so a block written again — a reorg
-// racing a pass — is not counted twice. A block the cursor has passed is not
-// written at all: it would be counted twice by every lookup until the next fold
-// cleared it. The write holds mu, so a merge cannot move the cursor between the
-// check and it.
+// record reads block h and stages its touches in one transaction, replacing
+// any staged before. A block the cursor has passed is skipped.
 func record(ctx context.Context, h int64) error {
     var blk, err = core.BlockAt(ctx, int(h))
     if err != nil { return fmt.Errorf("block %d: %w", h, err) }
@@ -517,13 +387,9 @@ func record(ctx context.Context, h int64) error {
     return tx.Commit()
 }
 
-// fold moves the next run of staged blocks into addrindex in one transaction,
-// and reports whether it moved the cursor. The run starts at the height after
-// the cursor and holds at most mergeBlocks heights, none past tip less `recent`;
-// it ends at the first height recaddrindex does not hold, since the cursor goes
-// to its last height and would otherwise step over one never read. Each staged
-// row is appended to its range key in height order, so a range's entries stay
-// oldest first, and write deletes the run from recaddrindex as it commits.
+// fold moves the next unbroken run of staged blocks, at most mergeBlocks and
+// none in the newest recent, into addrindex, and reports whether it moved the
+// cursor.
 func fold(tip int64) (bool, error) {
     mu.Lock()
     defer mu.Unlock()
@@ -556,14 +422,9 @@ func fold(tip int64) (bool, error) {
     return true, nil
 }
 
-// Rollback takes out the touches of a block a reorg disconnected, with every
-// block above it, since they were built on it: their recaddrindex rows are
-// deleted, so the next Update reads those heights again from the chain that
-// replaced them. The height comes from the node, which keeps the header of a
-// block it has disconnected. A block already merged into addrindex cannot be
-// taken out — that is deeper than `recent` — and is logged as an error, as is
-// any failure. Removing rows is logged as a status line; nothing is reported to
-// the caller.
+// Rollback removes the staged touches of a block a reorg disconnected and of
+// every block above it, so Update reads those heights again. A block already
+// merged cannot be removed and is logged as an error.
 func Rollback(hash string) {
     if db == nil || !core.Enabled() { return }
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)

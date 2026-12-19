@@ -1,13 +1,6 @@
-// Package max is everything the bot does on the MAX messenger: the Bot API
-// client, the webhook that receives updates, and the MAX Mini App — the same
-// four tabs as the Telegram one, drawn with MAX UI and React instead of HTMX.
-//
-// Start is the one way in. Running a command is package main's business, so
-// the webhook hands each update to the handlers main passes in Options, the
-// Mini App reads its chain data through the same app.Source functions the
-// Telegram Mini App does, and main replies through Send. The package holds the
-// process's one Bot API connection in package variables, the way core holds
-// its one node.
+// Package max is the bot on the MAX messenger: the Bot API client, the webhook
+// and the MAX Mini App. Start sets it up with the handlers updates are passed
+// to, Send posts a message, and Shutdown stops its servers.
 package max
 
 import "context"
@@ -23,80 +16,62 @@ import "bitnsbot/app"
 import "bitnsbot/logging"
 import "bitnsbot/servers"
 
-// Platform is what a watch made on MAX is filed under, and what keeps a MAX
-// chat apart from a Telegram chat that happens to share its number.
+// Platform is the name MAX chats and watches are filed under.
 const Platform = "max"
 
-// apiURL is the MAX Bot API. The docs name platform-api2 in place of the older
-// platform-api.
+// apiURL is the MAX Bot API.
 const apiURL = "https://platform-api2.max.ru"
 
-// Options is what Start needs. The handlers take the platform first, so main
-// hands MAX and Telegram the very same functions; name is who sent the update
-// and lang its user_locale reduced to a language, empty when MAX sent none.
+// Options is what Start needs. Each handler gets the platform, the chat, the
+// sender's name and language, and the update's body.
 type Options struct {
-    // Token is the bot token. It travels in the Authorization header — MAX no
-    // longer accepts it as a query parameter — so no URL carries a secret. The
-    // Mini App verifies its launch data with it too.
+    // Token is the bot token. It also verifies the Mini App's launch data.
     Token string
     // APIBaseURL is the Bot API called, the real one when empty.
     APIBaseURL string
-    // Server is where the webhook listens — the address, and over HTTPS the
-    // host and certificate (see servers.Options); an empty Listen starts none.
-    // Its Name is set here.
+    // Server is where the webhook listens. An empty Listen starts none.
     Server servers.Options
-    // WebhookURL is subscribed with MAX at start when set, and its path is the
-    // one the webhook server accepts updates on — "/" when it has none.
+    // WebhookURL is subscribed with MAX when set. Its path is the one updates
+    // are accepted on.
     WebhookURL string
-    // Secret, when set, is passed to MAX on subscribing and checked against
-    // X-Max-Bot-Api-Secret on every update.
+    // Secret, when set, is passed to MAX and checked on every update.
     Secret string
-    // AppServer is where the Mini App listens, as Server is the webhook's; an
-    // empty Listen starts none.
+    // AppServer is where the Mini App listens. An empty Listen starts none.
     AppServer servers.Options
-    // App is the chain data the Mini App renders, asked in Russian.
+    // App is the chain data the Mini App renders.
     App app.Source
-    // Message is a message somebody typed: a command, or the argument a bare
-    // command asked for. body is the whole update, as it arrived; every handler
-    // gets it.
+    // Message handles a message somebody typed.
     Message func(platform string, chat int64, name, text, lang string, body []byte)
-    // Callback is a tapped id button, payload the full id it carried.
+    // Callback handles a tapped id button. payload is the id it carried.
     Callback func(platform string, chat int64, name, payload, lang string, body []byte)
-    // Started is the bot being started or added to a chat.
+    // Started handles the bot being started or added to a chat.
     Started func(platform string, chat int64, name, lang string, body []byte)
 }
 
-// mu guards token, baseURL, hookSrv and appSrv: Start sets them while a
-// notifier left over from an earlier start, in the tests, may still be sending.
+// mu guards token, baseURL, hookSrv and appSrv.
 var mu sync.Mutex
 
-// token authenticates every Bot API call; empty until Start. It travels in the
-// Authorization header, so no URL carries it.
+// token authenticates every Bot API call, empty until Start.
 var token string
 
 // baseURL is the Bot API called.
 var baseURL string
 
-// hookSrv and appSrv are the webhook server and the Mini App Start started,
-// nil for one it did not.
+// hookSrv and appSrv are the webhook and Mini App servers, nil when not
+// started.
 var hookSrv *servers.Server
 var appSrv *servers.Server
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
-// preBlock is a <pre> block of a message, and padding the spaces its lines are
-// aligned with — see Send.
+// preBlock matches a <pre> block of a message, and padding the runs of spaces
+// in it.
 var preBlock = regexp.MustCompile(`(?s)<pre>(.*?)</pre>`)
 
 var padding = regexp.MustCompile(` {2,}`)
 
-// Start sets the token and the API every call goes to, serves the webhook on
-// Listen, subscribes WebhookURL, and starts the Mini App on AppListen. A failed
-// subscription is logged rather than returned: the bot still runs on Telegram,
-// and a restart retries it.
-//
-// The Mini App shows what the Telegram one does, so it hears of the same
-// changes the moment that one does.
+// Start sets the token and the API, serves the webhook, subscribes it, and
+// starts the Mini App. A failed subscription is only logged.
 func Start(opt Options) error {
     var base = strings.TrimRight(opt.APIBaseURL, "/")
     if base == "" { base = apiURL }
@@ -139,9 +114,8 @@ func Start(opt Options) error {
     return nil
 }
 
-// Shutdown drains the webhook server and then the Mini App, waiting for the
-// requests in flight, so a caller can close what they use once it returns. A
-// server Start did not start is skipped.
+// Shutdown stops the webhook server and then the Mini App, waiting for
+// requests in flight.
 func Shutdown(ctx context.Context) error {
     mu.Lock()
     var hook, mini = hookSrv, appSrv
@@ -157,17 +131,8 @@ func Shutdown(ctx context.Context) error {
     return errors.Join(errs...)
 }
 
-// Send posts an HTML-formatted message to a chat. The text is the Telegram one,
-// MAX's html format understanding the same <b>, <a> and <code>, with one
-// change: the field blocks are not <pre>. Telegram's are, so their labels pad
-// out to one column in monospace; MAX shows the block as plain text instead, a
-// line reading "Размер: 31.5 МБ" rather than with the label's padding, so each
-// run of spaces in a <pre> block is made one and the tags are dropped. Each id
-// becomes a callback button, two to a row as Telegram lays them out, labelled
-// with the shortened id as the text shows it and carrying the full id as its
-// payload, so a tap comes back as a message_callback that runs /info. A message
-// with no ids carries no keyboard at all. Choosing which ids get a button is the
-// caller's.
+// Send posts an HTML message to a chat, with a callback button per id, two to
+// a row. <pre> blocks are sent as plain lines, without their padding.
 func Send(ctx context.Context, chat int64, text string, ids []string) error {
     text = preBlock.ReplaceAllStringFunc(text, func(block string) string {
         var lines = strings.Split(preBlock.FindStringSubmatch(block)[1], "\n")

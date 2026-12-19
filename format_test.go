@@ -6,15 +6,7 @@ import "testing"
 import "time"
 import "bitnsbot/rates"
 
-// ≥ $100 → whole dollars, grouped
-//
-// 123456.70 rounds up
-//
-// exactly $100 → no cents
-//
-// < $100 → keep cents
-//
-// just under $100 → keep cents
+// Dollars are whole and grouped from $100 up, and keep their cents below.
 func TestUSDFormat(t *testing.T) {
     if got := usd(150000000, 60000); got != "$90,000" {
         t.Fatalf("1.5 BTC @ 60000 = %q", got)
@@ -33,7 +25,7 @@ func TestUSDFormat(t *testing.T) {
     }
 }
 
-// no rate stored yet → sats only, no USD
+// An amount has a dollar value only when a rate is stored.
 func TestAmountLineUSD(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)
@@ -52,8 +44,7 @@ func TestAmountLineUSD(t *testing.T) {
     }
 }
 
-// a confirmed tx whose block time predates our rate history (older than the
-// tolerance) still shows USD, falling back to the latest known rate.
+// An amount from before the rate history uses the latest rate.
 func TestAmountLineFallback(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)
@@ -69,8 +60,7 @@ func TestAmountLineFallback(t *testing.T) {
     }
 }
 
-// flowAmount renders one side of a transaction flow: the sats/BTC figure with
-// the USD estimate in-line, and the figure alone when no rate is stored.
+// flowAmount renders an amount with its dollar value, or alone without a rate.
 func TestFlowAmount(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("openTestDB: %v", err)
@@ -87,9 +77,7 @@ func TestFlowAmount(t *testing.T) {
     }
 }
 
-// A watched address that spends reports a negative net move, the only place these
-// formatters see a negative — and both used to mangle it ("- 100 010 000",
-// "$-29450.00") because they split the sign off the digits.
+// Negative amounts are grouped and rounded like positive ones.
 func TestNegativeAmounts(t *testing.T) {
     if got := group(-100010000); got != "-100 010 000" {
         t.Fatalf("group(-100010000) = %q", got)
@@ -108,8 +96,7 @@ func TestNegativeAmounts(t *testing.T) {
     }
 }
 
-// The address page's transaction card carries the net move for that address,
-// so positive amounts take an explicit plus sign and zero carries none.
+// Positive amounts have a plus sign and zero has none.
 func TestSignedAmountText(t *testing.T) {
     for _, c := range []struct {
         sat  int64
@@ -127,11 +114,7 @@ func TestSignedAmountText(t *testing.T) {
     }
 }
 
-// English (nil trans) — returns English month name unchanged.
-//
-// Russian — month translated to genitive form.
-//
-// Spanish.
+// A date is rendered with the translated month.
 func TestDateTime(t *testing.T) {
     var tm = time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC)
     if got := trans(nil).DateTime(tm); got != "15 June 2023 10:30" {
@@ -145,9 +128,7 @@ func TestDateTime(t *testing.T) {
     }
 }
 
-// trimZeros must not touch an integer. With decimals=0 the old inline trim
-// turned "870" into "87", silently dropping an order of magnitude — the reason
-// humSize takes a decimals argument rather than reusing metric for whole units.
+// Whole units keep their trailing zeros.
 func TestMetricWholeUnits(t *testing.T) {
     var cases = []struct {
         in       float64
@@ -179,8 +160,7 @@ func TestHumSizeDecimals(t *testing.T) {
     }
 }
 
-// An address's First tx / Last tx read as dates: the hour of the day says
-// nothing about them, so day drops the clock time when is keeps.
+// day leaves out the clock time that when shows.
 func TestDayDropsTheTime(t *testing.T) {
     var old = time.Date(2025, time.April, 16, 17, 18, 42, 0, time.UTC).Unix()
     if got, want := day(old, ""), "16 april 2025"; got != want {
@@ -191,7 +171,7 @@ func TestDayDropsTheTime(t *testing.T) {
     }
 }
 
-// Both keep the relative form for anything recent, which never had a time in it.
+// day and when both render a recent date as relative.
 func TestDayKeepsTheRelativeForm(t *testing.T) {
     var recent = time.Now().Add(-48 * time.Hour).Unix()
     if got := day(recent, ""); got != when(recent, "") {
@@ -202,7 +182,7 @@ func TestDayKeepsTheRelativeForm(t *testing.T) {
     }
 }
 
-// The month is still translated, and dropping the time must not drop that.
+// day translates the month.
 func TestDateTranslatesTheMonth(t *testing.T) {
     var tm = time.Date(2025, time.April, 16, 17, 18, 0, 0, time.UTC)
     var ru = langTrans["ru"]
@@ -221,8 +201,7 @@ func TestDateTranslatesTheMonth(t *testing.T) {
     }
 }
 
-// Market figures use finance's suffixes, not SI's: a capitalisation quoted in
-// "gigadollars" would read as a units error, which is why this is not `metric`.
+// money uses the suffixes M, B and T, and none below a million.
 func TestMoney(t *testing.T) {
     var cases = map[float64]string{
         1327983664334: "$1.33 T",

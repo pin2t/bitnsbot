@@ -1,11 +1,6 @@
-// Package btcnodes counts the reachable Bitcoin nodes, from btcnodes.io's crawl.
-//
-// That crawl probes every known node and counts the ones that answer, so it is
-// the network-wide "active nodes" figure — smaller and truer than a node's own
-// address manager, which counts every gossiped address whether or not it is
-// reachable. The count is cached: the API is asked at most once every ttl, and a
-// count stays trusted for maxAge, so a failed or throttled fetch keeps serving
-// the last one until it is too old.
+// Package btcnodes counts the reachable Bitcoin nodes, from btcnodes.io's
+// crawl. The count is cached: the API is asked at most once every ttl, and a
+// count is served for up to maxAge when a fetch fails.
 package btcnodes
 
 import "context"
@@ -15,44 +10,33 @@ import "net/http"
 import "time"
 import "bitnsbot/logging"
 
-// URL is BTC Nodes' list of reachable nodes. One page of one row is enough: the
-// response carries the total in its count field. A var so tests point it at a
-// local server.
+// URL is the btcnodes.io endpoint whose response carries the total count.
 var URL = "https://btcnodes.io/api/v1/nodes/?limit=1"
 
-// client fetches the count with its own timeout, like the rate and market
-// clients, so a slow API cannot stall a refresh.
+// client fetches the count with its own timeout.
 var client = &http.Client{Timeout: 10 * time.Second}
 
-// ttl is how long a successful count is reused before the API is asked again.
-// Six hours is four requests a day, inside its daily limit; the same interval
-// also spaces out retries after a failure, so a down or throttled API is not
-// hammered between ticks.
+// ttl is the least time between two requests to the API.
 var ttl = 6 * time.Hour
 
 // maxAge is how old the cached count may get before Count stops trusting it.
 var maxAge = 48 * time.Hour
 
-// The crawl, cached. count is the last successful count (0 means none yet);
-// seen is when that count was fetched; next is the earliest time the API may be
-// asked again. All are touched only by the network-stats ticker, so they need
-// no lock.
+// The cached crawl: the last count (0 for none), when it was fetched, and when
+// the API may be asked again. Only the network-stats goroutine touches them.
 var count int64
 var seen time.Time
 var next time.Time
 
-// Reset forgets the cached count, so a test starts cold.
+// Reset forgets the cached count, for tests.
 func Reset() {
     count = 0
     seen = time.Time{}
     next = time.Time{}
 }
 
-// Count returns the number of reachable nodes and whether there is one to
-// trust. It asks the API when the last request is at least ttl old, and
-// otherwise — or when that request fails — serves the cached count while it is
-// no older than maxAge. Reporting false is the caller's cue to count some other
-// way.
+// Count returns the number of reachable nodes, from the API or the cache, and
+// whether there is one to trust.
 func Count(ctx context.Context) (int64, bool) {
     if !time.Now().Before(next) {
         next = time.Now().Add(ttl)
@@ -67,8 +51,7 @@ func Count(ctx context.Context) (int64, bool) {
     return 0, false
 }
 
-// active fetches the count from btcnodes.io. It reports an error when the API
-// is unreachable, throttled (429), or the response cannot be parsed.
+// active fetches the count from btcnodes.io.
 func active(ctx context.Context) (int64, error) {
     logging.Net("network: GET %s", URL)
     var req, err = http.NewRequestWithContext(ctx, http.MethodGet, URL, nil)

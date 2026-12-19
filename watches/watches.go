@@ -6,7 +6,7 @@ import "bitnsbot/logging"
 
 var db *sql.DB
 
-// Watch is the public view of a stored address watch.
+// Watch is a stored address watch.
 type Watch struct {
     Platform string
     Chat    int64
@@ -14,18 +14,9 @@ type Watch struct {
     Alias   string
 }
 
-// The watches table is keyed by the triple — `PRIMARY KEY (platform, chat, addr)`,
-// the platform being "tg" or "max", since a Telegram chat and a MAX chat may share
-// a number — which is
-// what stops one chat holding the same address twice, and what makes a chat's own
-// watches a range of the primary key rather than a walk of the table decoding
-// every row to find out whose it is. `created` is the one fact about a watch that
-// is otherwise unrecoverable; nothing reads it but List's ordering. `createMsg`
-// is the update the watch was made by, as JSON text — "" for one made from the
-// Mini App, which has no message.
-//
-// Init stores the shared handle and creates the table when it is missing, and
-// adds createMsg to a table from before it, its rows reading "".
+// Init stores the handle and creates the watches table, keyed by platform,
+// chat and address, when it is missing. A table without the createMsg column
+// gains it.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -40,12 +31,8 @@ func Init(handle *sql.DB) error {
     return alterErr
 }
 
-// Add stores an address watch for a chat. Watching an address the chat already
-// watches replaces the row rather than adding a second one, and **keeps the
-// original `created`** — it is the same watch, and resetting its age would be a
-// lie. That is the `do update` clause: an upsert that leaves those columns
-// alone. msg, the update the watch is made by, is likewise kept only by the
-// insert that creates the row, as its createMsg.
+// Add stores an address watch. If the chat already watches the address only
+// the alias changes. msg is the update the watch is made by.
 func Add(platform string, chatID int64, address, alias string, msg []byte) error {
     logging.Db("add platform=%s chat=%d address=%s alias=%s", platform, chatID, address, alias)
     if db == nil { return nil }
@@ -55,8 +42,8 @@ func Add(platform string, chatID int64, address, alias string, msg []byte) error
     return err
 }
 
-// CreateMsg is the update chatID's watch on address was made by, and whether
-// there is such a watch.
+// CreateMsg is the update a watch was made by, and whether there is such a
+// watch.
 func CreateMsg(platform string, chatID int64, address string) (string, bool, error) {
     if db == nil { return "", false, nil }
     var msg string
@@ -66,7 +53,7 @@ func CreateMsg(platform string, chatID int64, address string) (string, bool, err
     return msg, true, nil
 }
 
-// Count returns how many address watches chatID currently has on platform.
+// Count returns how many address watches a chat has.
 func Count(platform string, chatID int64) (int, error) {
     logging.Db("count platform=%s chat=%d", platform, chatID)
     if db == nil { return 0, nil }
@@ -76,9 +63,7 @@ func Count(platform string, chatID int64) (int, error) {
     return n, nil
 }
 
-// List returns every stored watch, oldest first: `created` is the order, since
-// the key sorts by chat and then address. Ties break on the key, so a list of
-// watches made in the same second is at least stable between calls.
+// List returns every stored watch, oldest first.
 func List() ([]Watch, error) {
     logging.Db("list")
     if db == nil { return nil, nil }
@@ -94,8 +79,8 @@ func List() ([]Watch, error) {
     return watches, rows.Err()
 }
 
-// SetAlias renames the watch on chatID's address — the chat is half the key, so
-// one chat cannot rename another's — and reports whether there was one to rename.
+// SetAlias renames a chat's watch on an address and returns how many there
+// were.
 func SetAlias(platform string, chatID int64, address, alias string) (int, error) {
     logging.Db("set alias platform=%s chat=%d address=%s alias=%s", platform, chatID, address, alias)
     if db == nil { return 0, nil }
@@ -105,10 +90,7 @@ func SetAlias(platform string, chatID int64, address, alias string) (int, error)
     return int(n), aerr
 }
 
-// Remove deletes chatID's watch on address (the chat being half the key is what
-// stops one chat from removing another chat's watch) and reports whether there was
-// one to delete — the caller tells "removed" from "you were not watching that" by
-// the count.
+// Remove deletes a chat's watch on an address and returns how many there were.
 func Remove(platform string, chatID int64, address string) (int, error) {
     logging.Db("remove platform=%s chat=%d address=%s", platform, chatID, address)
     if db == nil { return 0, nil }

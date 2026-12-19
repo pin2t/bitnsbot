@@ -29,17 +29,11 @@ var htmxJS []byte
 //go:embed htmx-ext-sse.js
 var sseJS []byte
 
-// langs are the languages the page is translated into, English first because it
-// is the reference the others are checked against and the fallback for every
-// language there is no page for. tools/i18n-html is what keeps the translated
-// files structurally identical to app.html — nothing else notices when a whole
-// second copy of a page drifts.
+// langs are the languages the page is translated into, the default first.
 var langs = []string{"en", "ru", "es"}
 
-// templates is one parsed page per language: the shell and, inside it, the "fees",
-// "network" and the other blocks. The initial render and each refresh render
-// those same blocks from the same file, so the card the page ships with and the
-// card that replaces it cannot drift apart.
+// templates is one parsed page per language. The page and its refresh
+// endpoints render the same blocks.
 var templates = parse()
 
 func parse() map[string]*template.Template {
@@ -54,10 +48,8 @@ func parse() map[string]*template.Template {
     return out
 }
 
-// language picks the page to render. Telegram signs the user's own setting into
-// initData, so when the app is opened from the bot that is the answer — it is
-// the same language the bot's own replies use. A plain browser has only
-// Accept-Language, and anything we have no page for falls back to English.
+// language picks the page's language: the one Telegram signs into initData,
+// else the best match in Accept-Language, else English.
 func language(r *http.Request) string {
     if l := langOf(r.Header.Get("X-Telegram-Init-Data")); supported(l) { return l }
     for _, tag := range accepted(r.Header.Get("Accept-Language")) {
@@ -73,9 +65,7 @@ func supported(lang string) bool {
     return false
 }
 
-// langOf pulls language_code out of an initData payload — "ru", or "pt-br" for a
-// regional variant, of which only the base is ours to match. Meaningful only on
-// a payload requireInitData has accepted, since the field is part of what Telegram signs.
+// langOf is the base language code in an initData payload.
 func langOf(initData string) string {
     var v, err = url.ParseQuery(initData)
     if err != nil { return "" }
@@ -86,12 +76,8 @@ func langOf(initData string) string {
     return base(u.Lang)
 }
 
-// accepted reads an Accept-Language header into the languages it asks for, best
-// first. Quality drives the order rather than position: "en;q=0.8,ru" wants
-// Russian, and reading it in written order would answer in English.
-//
-// A malformed or absent q is 1.0 — the default the header's grammar
-// gives it — so a broken parameter cannot silently demote a language.
+// accepted reads an Accept-Language header into its languages, by quality. A
+// missing or malformed quality is 1.0.
 func accepted(header string) []string {
     type want struct {
         lang string
@@ -113,15 +99,14 @@ func accepted(header string) []string {
     return out
 }
 
-// base is the primary subtag, lowercased: the "pt" of "pt-BR". A page is per
-// language, not per region.
+// base is the primary subtag of a language tag, lowercased.
 func base(tag string) string {
     tag, _, _ = strings.Cut(strings.TrimSpace(tag), "-")
     if tag == "*" { return "" }
     return strings.ToLower(tag)
 }
 
-// page is what the whole template renders from: one field per card.
+// page is what the whole template renders from.
 type page struct {
     Fees    app.Fees
     Network app.Network
@@ -130,66 +115,38 @@ type page struct {
     Addrs   app.Addrs
 }
 
-// cacheTTL is the longest a rendered card is served from memory. The expiry
-// belongs to the entry, checked when it is next read — nothing sweeps on a
-// timer, so there is no goroutine to start and stop alongside the server. It
-// backstops the event-driven clearing below: the block collector, for one, fills
-// the blocks bucket without announcing it.
+// cacheTTL is the longest a rendered card is served from memory.
 var cacheTTL = 10 * time.Minute
 
-// blocksCached is how many block-list renders are kept — batches as the reader
-// scrolls, plus the restored lists a Back returns to. A reader scrolls a few
-// screens and stops, so twenty covers the depth anyone reaches, while bounding
-// what an edited before= parameter can make the process hold.
+// blocksCached is how many block-list renders are kept.
 const blocksCached = 20
 
-// addrsCached is the same bound for the Addresses tab, which scrolls the same
-// way: batches on the way down, plus the deeper list a Back restores.
+// addrsCached is how many address-list renders are kept.
 const addrsCached = 20
 
-// cardsCached is exactly the number of single-valued renders — the three cards
-// plus the shell page — in every language, so nothing is ever evicted for space.
-// This cache is keyed and expiring, not bounded; blocksCache is the one that
-// needs the bound.
+// cardsCached is how many cards and shell pages there are, in every language.
 var cardsCached = 4 * len(langs)
 
 var cacheMu sync.Mutex
 
-// cardsCache holds the single-valued renders, keyed by the template block each comes
-// from. "app" is the whole shell page: one copy serves everyone, which is only
-// sound because / carries no per-user data — the rule that already keeps it
-// servable without a signature at all. Anything per-chat must stay behind the
-// requireInitData endpoints, and caching here is a second reason why.
+// cardsCache holds the rendered cards and the shell page, by template block
+// and language. One copy serves every reader, so nothing per-user may go in
+// it.
 var cardsCache = lru.New[string, []byte](cardsCached)
 
-// key is what a rendered page is filed under. The language belongs in it: the
-// same URL renders in three of them, and serving one reader's language to
-// another is exactly what a URL-only key would do.
+// key is what a render is filed under: its language and URL.
 func key(lang, uri string) string { return lang + uri }
 
 var blocksCache = lru.New[string, []byte](blocksCached)
 
-// addrsCache holds the Addresses tab's batches, keyed by URL like the block
-// list's and bounded for the same reason — a reader scrolling accumulates one
-// entry per batch. Nothing invalidates it by event: a ranking moves only when the
-// statistics collector gathers, and a ten-minute-old ranking of the whole chain
-// is not wrong in any way a reader could tell, leaving cacheTTL the only expiry
-// these entries need.
+// addrsCache holds the Addresses tab's renders. They expire only by cacheTTL.
 var addrsCache = lru.New[string, []byte](addrsCached)
 
-// txsCache holds an address page's transaction batches, keyed by URL like the
-// address list's. Nothing invalidates it by event: a new transaction for an
-// address arrives with a block, and the "blocks" notification already clears
-// this cache along with the details pages; cacheTTL covers the rest.
+// txsCache holds an address page's transaction batches.
 var txsCache = lru.New[string, []byte](addrsCached)
 
-// invalidate drops one card's rendered HTML. notify calls it *before* passing
-// the event on, so a page reacting immediately cannot be handed the very copy it
-// was told to replace.
-//
-// The page embeds every card, so whichever one moved, the page it would
-// serve to the next visitor is stale — in every language, since the card
-// that moved is in all of them.
+// invalidate drops the renders an event makes stale, the shell page among
+// them.
 func invalidate(event string) {
     cacheMu.Lock()
     defer cacheMu.Unlock()
@@ -205,7 +162,7 @@ func invalidate(event string) {
     for _, lang := range langs { cardsCache.Delete(key(lang, "/")) }
 }
 
-// for testing
+// invalidateAll empties every cache, for tests.
 func invalidateAll() {
     cacheMu.Lock()
     cardsCache.Clear()
@@ -215,10 +172,8 @@ func invalidateAll() {
     cacheMu.Unlock()
 }
 
-// serve writes a cached render, producing it only on a miss. data is called
-// outside cacheMu because it reaches into main's app.Source functions, which hold locks of
-// its own; two concurrent misses simply render the same bytes twice, which is
-// cheaper than serialising every request behind one mutex.
+// cached writes a render from c, producing it on a miss. data is called
+// without cacheMu held.
 func cached(c *lru.Cache[string, []byte], w http.ResponseWriter, r *http.Request, render func(string) []byte) {
     var lang = language(r)
     cacheMu.Lock()
@@ -252,23 +207,15 @@ func render(lang, name string, data any) []byte {
     return buf.Bytes()
 }
 
-// keepAlive is how often the event stream emits a comment line. An idle SSE
-// connection is dropped by proxies — Cloudflare's own idle timeout is well under
-// the gap between two cache refreshes — so without this the stream would die
-// between updates and rely on the browser reconnecting.
+// keepAlive is how often the event stream emits a comment line.
 var keepAlive = 30 * time.Second
 
 var subsMu sync.Mutex
 
 var subs = map[chan string]struct{}{}
 
-// notify is what the Mini App does with an event app.Notify announces: it
-// drops the rendered card the event makes stale, then tells every connected
-// page, so the page updates when the numbers move rather than on a timer that
-// mostly re-fetches the same values. Start registers it with app.Listen.
-//
-// Sends are non-blocking: a slow or dead client must not stall the caller,
-// which is a background refresh goroutine in main.
+// notify drops the renders an event makes stale and then tells every open
+// page. It never blocks.
 func notify(event string) {
     invalidate(event)
     subsMu.Lock()
@@ -281,8 +228,7 @@ func notify(event string) {
     }
 }
 
-// subscribes reports how many streams are connected; used by the tests to
-// wait for a handler to register rather than sleeping a fixed time.
+// subscribes reports how many event streams are connected, for tests.
 func subscribes() int {
     subsMu.Lock()
     defer subsMu.Unlock()
@@ -303,14 +249,8 @@ func unsubscribe(ch chan string) {
     subsMu.Unlock()
 }
 
-// events is the SSE stream. It carries only event *names* — never data — which
-// is what lets it sit outside requireInitData: EventSource cannot set custom
-// headers, so a stream that needed the signature could not be opened at all. The
-// cardsCache react by issuing their ordinary hx-get, and those still go through
-// requireInitData with the header attached.
-//
-// closing is what ends the stream when the server is shutting down; see
-// startApp.
+// events is the event stream. It carries event names only, so it needs no
+// signature. closing ends it when the server shuts down.
 func events(w http.ResponseWriter, r *http.Request, closing <-chan struct{}) {
     var rc = http.NewResponseController(w)
     w.Header().Set("Content-Type", "text/event-stream")
@@ -340,14 +280,11 @@ func events(w http.ResponseWriter, r *http.Request, closing <-chan struct{}) {
     }
 }
 
-// initDataTTL bounds how old Telegram's signed payload may be. A valid
-// signature is forever valid without it, so a payload lifted from a log or a
-// shared URL would keep working; a var so tests can shrink it.
+// initDataTTL bounds how old Telegram's signed payload may be.
 var initDataTTL = 24 * time.Hour
 
-// watchButton is the bell in a details page's title row: what it acts on, and
-// whether this reader is currently watching it. Error marks a set that failed,
-// so the button can say so instead of silently lying about the state.
+// watchButton is the bell on a details page: what it acts on, whether the
+// reader watches it, and whether setting it failed.
 type watchButton struct {
     Kind  string
     Id    string
@@ -355,8 +292,7 @@ type watchButton struct {
     Error bool
 }
 
-// aliasMax bounds the name a watch can be given from the app, in runes: it is a
-// label on a row and in a notification, and nothing else keeps it small.
+// aliasMax bounds a watch's alias, in runes.
 const aliasMax = 64
 
 // The two containers a details page can replace, each the content of one tab.
@@ -370,21 +306,17 @@ func tabOf(slot string) string {
     return "blocks"
 }
 
-// showtab is the HX-Trigger that moves the reader to a panel. The JSON form
-// carries the name, so one listener handles every tab.
+// showtab is the HX-Trigger that switches to a panel.
 func showtab(panel string) string { return `{"showtab":"` + panel + `"}` }
 
-// trigger builds an HX-Trigger header from a set of events. It is marshalled
-// rather than concatenated because these carry ids a user chose — an address
-// from a URL — where showtab carries only a whitelisted panel name.
+// trigger builds an HX-Trigger header from a set of events.
 func trigger(events map[string]any) string {
     var b, err = json.Marshal(events)
     if err != nil { return "" }
     return string(b)
 }
 
-// isPanel guards what may go into that header: the name arrives in a URL a user
-// can edit, and it is interpolated into JSON.
+// isPanel reports whether name is a panel of the page.
 func isPanel(name string) bool {
     switch name {
     case "home", "blocks", "addresses", "watches":
@@ -393,23 +325,16 @@ func isPanel(name string) bool {
     return false
 }
 
-// origin is the tab the reader came from, which is where Back should put them —
-// the search field on Home, the list they were reading, or their watch list. It
-// rides in the URL because only the link that opened the page knows it. An
-// absent or unrecognised value falls back to the tab the page itself lives in,
-// which is the old behaviour.
+// origin is the tab Back returns to, named by the URL, or the one slot lives
+// in.
 func origin(r *http.Request, slot string) string {
     var from = r.URL.Query().Get("from")
     if isPanel(from) { return from }
     return tabOf(slot)
 }
 
-// backToList is the Back target for a page shown in the Blocks tab, and the swap
-// that goes with it: restore the list down to the block the reader opened, scroll
-// that row back into view, then hand them to whichever tab they came from. An
-// infinite list has no page number to return to, so the row itself is the mark —
-// and restoring the rows without restoring the position would land the reader at
-// the top of a list they had scrolled a long way down.
+// backToList is where Back goes from a page in the Blocks tab, and its swap:
+// the list down to the block that was opened, scrolled into view.
 func backToList(r *http.Request) (string, string) {
     var to = origin(r, blocksSlot)
     var down = downOf(r)
@@ -417,10 +342,8 @@ func backToList(r *http.Request) (string, string) {
     return "blocks?down=" + down + "&to=" + to, "outerHTML show:#blk" + down + ":top"
 }
 
-// addrKindOf is which of the three ranked lists a request wants. It arrives in a
-// URL a user can edit and goes straight back out into the links the batch
-// renders, so anything unrecognised becomes the list the tab opens on rather
-// than being carried through.
+// addrKindOf is which ranked list a request wants, the default for anything
+// unrecognised.
 func addrKindOf(r *http.Request) string {
     switch k := r.URL.Query().Get("kind"); k {
     case "active", "rich", "abandoned":
@@ -429,9 +352,8 @@ func addrKindOf(r *http.Request) string {
     return "rich"
 }
 
-// chartDataOf and chartPeriodOf are the two selections a miner chart is drawn
-// with. Both arrive in a URL a user can edit and go straight back out into the
-// buttons' links, so anything unrecognised becomes what the page opens on.
+// chartDataOf and chartPeriodOf are a miner chart's selections, the default
+// for anything unrecognised.
 func chartDataOf(r *http.Request) string {
     if r.URL.Query().Get("data") == "consumption" { return "consumption" }
     return "blocks"
@@ -446,20 +368,15 @@ func chartPeriodOf(r *http.Request) string {
 }
 
 // addrDownOf is the row a details page was opened from, and whether the URL
-// named one at all. Unlike a block height, row 0 is an ordinary answer — the top
-// of the list — so the caller is told separately rather than reading zero as
-// absent.
+// named one.
 func addrDownOf(r *http.Request) (int, bool) {
     var n, err = strconv.Atoi(r.URL.Query().Get("down"))
     if err != nil || n < 0 { return 0, false }
     return n, true
 }
 
-// backToAddrList is the Back target for a page opened from the Addresses tab,
-// and the swap that goes with it: restore the list the reader was on — which of
-// the three, and down to the row they tapped — then scroll that row back into
-// view. A page reached any other way (a search, a watch row, an id tapped inside
-// another page) carries neither, and lands on the list's first batch.
+// backToAddrList is where Back goes from a page in the Addresses tab, and its
+// swap: the list down to the row that was opened, scrolled into view.
 func backToAddrList(r *http.Request) (string, string) {
     var kind, to = addrKindOf(r), origin(r, addressSlot)
     var down, ok = addrDownOf(r)
@@ -468,40 +385,26 @@ func backToAddrList(r *http.Request) (string, string) {
     return "addresses?kind=" + kind + "&down=" + n + "&to=" + to, "outerHTML show:#adr" + n + ":top"
 }
 
-// downOf is the block a details page was opened from, as it rides in the URL:
-// only the row that was tapped knows it. A search or a watch list arrives
-// without one, and lands on the newest blocks. Genesis is excluded along with
-// the nonsense, which also keeps a down=0 from asking for the whole chain.
+// downOf is the block height a details page was opened from, or "".
 func downOf(r *http.Request) string {
     var h, err = strconv.ParseInt(r.URL.Query().Get("down"), 10, 64)
     if err != nil || h <= 0 { return "" }
     return strconv.FormatInt(h, 10)
 }
 
-// heightOf reads a block height out of the query. Zero — absent, or nonsense
-// from an edited URL — is what every caller reads as "from the tip".
+// heightOf reads a block height out of the query, 0 when it is absent or
+// invalid.
 func heightOf(r *http.Request, name string) int64 {
     var h, err = strconv.ParseInt(r.URL.Query().Get(name), 10, 64)
     if err != nil || h < 0 { return 0 }
     return h
 }
 
-// watchable reports whether a details page can be watched, and is what keeps the
-// button off block and miner htmls.
+// watchable reports whether a details page can be watched.
 func watchable(kind string) bool { return kind == "address" || kind == "tx" }
 
-// details renders one of the three detail htmls. They differ only in which
-// container they replace and where Back goes, so they share a template.
-//
-// HX-Retarget is what lets one search field reach three tabs: the field cannot
-// know which container the answer belongs in — only the server, having
-// classified the query, does — so it names a target and the response corrects
-// it. Without this an address page lands in the Blocks tab, replacing the list.
-//
-// The URL says what was asked for, the loader says what came back, and
-// they differ for a block hash — it has a txid's shape, so it reaches
-// /tx, and main resolves it to the block. The watch button follows what
-// the page turned out to be, so a block never carries one.
+// details renders a details page into slot, setting HX-Retarget to it and
+// giving the page a watch button when it can be watched.
 func details(w http.ResponseWriter, r *http.Request, slot, back, swap, kind, id string, load func(lang string) app.Info) {
     w.Header().Set("HX-Retarget", "#"+slot)
     w.Header().Set("HX-Trigger", showtab(tabOf(slot)))
@@ -516,10 +419,8 @@ func details(w http.ResponseWriter, r *http.Request, slot, back, swap, kind, id 
     })
 }
 
-// chatOf pulls the user id out of an initData payload. It is only meaningful on
-// a payload requireInitData has already accepted — the id is part of what Telegram
-// signs — and for the private chat a Mini App is opened from it is also the chat
-// id the bot files watches under.
+// chatOf is the user id in an initData payload, which is also the private
+// chat's id. Call it only on a payload requireInitData accepted.
 func chatOf(initData string) int64 {
     var v, err = url.ParseQuery(initData)
     if err != nil { return 0 }
@@ -530,12 +431,8 @@ func chatOf(initData string) int64 {
     return u.ID
 }
 
-// startApp serves the Mini App where opt says and returns the server so
-// Shutdown can drain it before the caller closes anything it depends on. token
-// is the bot token, used only to verify initData. Bound to localhost, the page
-// reaches the outside world through a tunnel; given an https:// address and a
-// host, it serves TLS itself (see the servers package). Every request is
-// logged through app.Log, in the language it is answered in.
+// startApp serves the Mini App where opt says and returns the server. token
+// verifies initData.
 func startApp(opt servers.Options, token string, src app.Source) (*servers.Server, error) {
     var closing = make(chan struct{})
     opt.Name = "mini app"
@@ -543,103 +440,9 @@ func startApp(opt servers.Options, token string, src app.Source) (*servers.Serve
     return servers.Serve(opt, appRoutes(token, src, closing))
 }
 
-// appRoutes is the Mini App's handler, every route startApp serves.
-//
-// closing is closed when the server begins shutting down, which is what lets
-// the open event streams return. Per-server rather than package-level: a
-// second startApp (the tests make several) would otherwise close the same
-// channel twice.
-//
-// The list itself: the newest blocks, or — when Back asked — everything down
-// to the block the reader had opened from it.
-//
-// Only when Back explicitly asked: an empty list also refreshes through
-// here, and that must never move a reader off their tab.
-//
-// The batch the sentinel below the rows appends as the reader reaches it.
-//
-// What the sentinel above the rows prepends when a block is mined. Inserting
-// above the reader leaves the rows they are looking at where they are, where
-// re-rendering the list would throw them back to the top of it.
-//
-// Not cached: the answer decides a response header, which a cache hit would
-// not set — and it is keyed by a height that moves with every block, so an
-// entry would be read about once anyway.
-//
-// A details page replaces its tab's container in place, so the tab it
-// belongs to stays selected and Back can swap the original straight back in.
-// HX-Trigger moves the reader to that tab, which is what a search from Home
-// needs; opened from within the tab it lands on an already-active one and
-// does nothing.
-//
-// Drawn into the page rather than loaded after it, so the chart is
-// there in the first response — it is the same for every reader, so
-// the cached page can carry it.
-//
-// The chart alone, which is what either row of buttons swaps in. It reads the
-// blocks table, so a new block is what makes it stale: a "blocks" event clears
-// this cache, and the TTL covers the rest.
-//
-// The Addresses tab: one of three ranked lists, and what Back on an address
-// page returns to. The whole panel re-renders on a switch — the buttons at
-// its foot are part of it — so which list is showing is server-rendered
-// rather than state the page has to keep.
-//
-// No SSE trigger rides on any of this, unlike the block list: the buckets
-// are loaded offline by tools/csvimport, so there is nothing to announce.
-//
-// The batch the sentinel below the rows appends as the reader reaches it.
-// from=0 is refused rather than read as the top: it would append the first
-// batch underneath itself, which is what an edited URL would otherwise do.
-//
-// Never cached: every cache here is keyed by URL, which is identical for
-// every user, so a cached watch list would be handed to the wrong person.
-// This is also why the shell page ships an empty container rather than the
-// rendered list — / is one copy shared by every visitor.
-//
-// The watch button. GET renders it for the calling user, POST sets the watch
-// and renders the result. Never cached: whether a given reader watches
-// something is per-user, and every cache here is keyed by URL alone.
-//
-// The bell names what it acts on in its URL; the alias dialog's Delete
-// button posts from inside a form, so there they arrive as form values.
-//
-// The desired state rides in the request rather than being toggled
-// server-side, so a stale button cannot flip a watch the reader did
-// not mean to touch: setting it twice is a no-op, not an undo.
-//
-// A watch that was just filed has no name yet, so the page is asked
-// to open the alias dialog — the second half of the two-step add.
-// Either way the watch list has changed and re-fetches itself.
-//
-// Naming a watch the reader already has: the dialog the bell opens after
-// filing one, and the same dialog the Watches tab's edit icon opens. Both
-// post from inside a form, so everything arrives as form values. The answer
-// is no content and a watchtab event — the list re-fetches itself, and the
-// dialog is closed by the page.
-//
-// An empty alias leaves the watch alone rather than clearing its name:
-// Save on an empty field is what a reader taps to dismiss the dialog.
-// A long one is cut rather than refused — it is a label, and the field
-// is capped in the page too, but this endpoint is reachable directly.
-//
-// search classifies the query and hands off, in the same order info() does:
-// the 64-hex shape first, because a string of 64 digits is also a valid
-// height, then a height, then an address as the catch-all.
-//
-// The search field is on Home and says nothing, so home is the default;
-// an id tapped inside a details page passes that page's own origin, so
-// Back still returns where the reader started.
-//
-// The mempool page lives in the Blocks tab's container like the other details
-// pages, and is opened from Home, so Back returns there. It and what its
-// sentinel prepends are rendered on every request: the list moves every few
-// seconds. A prepend that overflowed what main keeps replaces the list whole.
-//
-// A transaction opened from the mempool list goes Back to the list.
-//
-// Shutdown runs OnShutdown before it starts waiting, so the streams end and
-// the connections go idle instead of holding it open until the deadline.
+// appRoutes is the Mini App's handler. The shell page and the event stream
+// need no signature; every data endpoint does. The per-user ones, the mempool
+// and new blocks are never cached. closing ends the event streams.
 func appRoutes(token string, src app.Source, closing <-chan struct{}) http.Handler {
     var mux = http.NewServeMux()
     mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -909,8 +712,7 @@ func appRoutes(token string, src app.Source, closing <-chan struct{}) http.Handl
     return app.Log("mini app", mux, language)
 }
 
-// uncached renders a page that must not be served from memory — the mempool
-// changes every few seconds, faster than any entry here would live.
+// uncached renders a template without the cache.
 func uncached(w http.ResponseWriter, lang, name string, data any) {
     var b = render(lang, name, data)
     if b == nil {
@@ -922,22 +724,9 @@ func uncached(w http.ResponseWriter, lang, name string, data any) {
     w.Write(b)
 }
 
-// requireInitData rejects anything without a currently-valid signature on the
-// payload Telegram hands the Mini App's webview, and is the only thing standing
-// between this server and anyone who knows the URL. The shell page at / is
-// deliberately not behind this: it carries no data, and the webview must load it
-// before any script can read initData at all.
-//
-// The scheme: the secret is HMAC-SHA256 of the bot token keyed by the literal
-// "WebAppData", and the signature covers every field except `hash`, sorted by
-// key and joined with newlines. The secret depends on the token alone, so it is
-// computed once, when the handler is built.
-//
-// Note this is NOT the Login Widget scheme, which keys the secret as
-// SHA256(token) — the two look interchangeable and are not.
-//
-// A signature is otherwise valid forever, so auth_date must be within
-// initDataTTL.
+// requireInitData rejects requests without a currently valid signature on
+// Telegram's initData: HMAC-SHA256 over its sorted fields, under a secret
+// derived from the bot token. auth_date must be within initDataTTL.
 func requireInitData(token string, h http.HandlerFunc) http.HandlerFunc {
     var mac = hmac.New(sha256.New, []byte("WebAppData"))
     mac.Write([]byte(token))

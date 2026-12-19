@@ -4,47 +4,28 @@ import "encoding/binary"
 import "sort"
 import "bitnsbot/addrindex"
 
-// entryLen is one record of the counter: the script's 8-byte index prefix and a
-// 3-byte count of the transactions it appeared in. Eleven bytes packed, because
-// this holds an entry per address on the chain and every byte is a gigabyte and
-// a half.
+// entryLen is one record of the counter: the script's 8-byte index prefix and
+// a 3-byte count.
 const entryLen = 11
 const prefixLen = 8
 const countLen = 3
 
-// maxCount is what three bytes hold. A count that reaches it stops rising rather
-// than wrapping, so a saturated figure reads as "at least this" instead of as a
-// small number.
+// maxCount is the most three bytes hold. A count stops there.
 const maxCount = 1<<(8*countLen) - 1
 
-// bufferedAddrs is how many new prefixes are held before being folded into the
-// sorted run. Its cost is the one constant on top of the run's eleven bytes an
-// entry — the buffer is a map, so it peaks at this many times ~40 bytes — and
-// against that, each merge rewrites the whole run, so a bigger buffer means
-// fewer passes over it. Deliberately not pre-sized: a hint would cost that peak
-// from the start and again after every flush.
+// bufferedAddrs is how many new prefixes are held before they are merged into
+// the sorted run.
 var bufferedAddrs = 1 << 24
 
 // counter holds, for every script prefix the chain has paid to, how many
-// transactions paid to it.
-//
-// The bulk is a flat sorted run of 11-byte records, searched by binary search
-// and incremented in place. A map would be the obvious structure and is the
-// wrong one at this scale: map[uint64]uint32 measured ~30 bytes an entry against
-// this packed run's exact 11, which over ~1.3 B addresses is 39 GB against 14.
-//
-// New prefixes land in a small map and are merged in when it fills. Inserting
-// each into the run as it arrives would shift everything after it, which over a
-// billion additions is quadratic; the merge is one pass. A prefix already in the
-// run is incremented there and never reaches the buffer, so the merge only ever
-// inserts.
+// transactions paid to it. Most are in a flat sorted run of packed records,
+// searched by binary search, and new ones wait in a small map until they are
+// merged in.
 type counter struct {
     run []byte
     buf map[uint64]uint32
-    // scripts of the prefixes that have crossed the threshold, captured at the
-    // moment they cross. A prefix cannot be turned back into an address — it is
-    // a hash — so the script has to be kept when it is in hand, and only for the
-    // few that qualify.
+    // qualified is the scripts of the prefixes that have crossed the
+    // threshold.
     qualified map[uint64][]byte
     min       uint32
 }
@@ -70,11 +51,8 @@ func (c *counter) setCountAt(i int, n uint32) {
     p[0], p[1], p[2] = byte(n>>16), byte(n>>8), byte(n)
 }
 
-// add records that one transaction paid to this script, and reports the count it
-// reached. The caller passes the script rather than the prefix because a prefix
-// that crosses the threshold needs its script kept.
-//
-// captured the first time it crosses, while the script is in hand
+// add records that one transaction paid to this script and returns its count.
+// A script that crosses the threshold is kept.
 func (c *counter) add(script []byte) uint32 {
     var key = binary.BigEndian.Uint64(addrindex.Prefix(script))
     var n uint32
@@ -102,17 +80,15 @@ func (c *counter) search(key uint64) int {
     return sort.Search(len(c.run)/entryLen, func(i int) bool { return c.prefixAt(i) >= key })
 }
 
-// count returns what the run and buffer together hold for a prefix.
+// count returns the count held for a prefix.
 func (c *counter) count(key uint64) uint32 {
     var i = c.search(key)
     if i < len(c.run)/entryLen && c.prefixAt(i) == key { return c.countAt(i) }
     return c.buf[key]
 }
 
-// flush folds the buffer into the sorted run in one merge, backwards so it can
-// write in place whenever the slice already has the capacity — which keeps the
-// peak at the size of the result rather than twice it. Reserve the capacity up
-// front (-addrs) and it never reallocates at all.
+// flush merges the buffer into the sorted run, in place when it has the
+// capacity.
 func (c *counter) flush() {
     if len(c.buf) == 0 { return }
     var add = make([]uint64, 0, len(c.buf))
@@ -141,8 +117,7 @@ func (c *counter) flush() {
     c.buf = map[uint64]uint32{}
 }
 
-// active returns the scripts whose transaction count is past the threshold, with
-// that count, once the whole chain has been read.
+// active returns the scripts past the threshold with their counts.
 func (c *counter) active() map[string]uint32 {
     c.flush()
     var out = map[string]uint32{}

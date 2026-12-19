@@ -17,17 +17,8 @@ import "bitnsbot/logging"
 import "bitnsbot/mp"
 import "bitnsbot/signals"
 
-// Bitcoin Core has no server-side address filter — nothing like btcd's
-// loadtxfilter — so ZMQ delivers *every* mempool transaction and the matching
-// happens here. That is why the raw transaction is parsed locally instead of
-// being handed straight to decoderawtransaction: on mainnet this path runs
-// several times a second, and an RPC round trip per transaction (let alone the
-// prevout fetches) would be wasteful when almost none of them are interesting.
-//
-// Matching never needs to decode an address: watched addresses are turned into
-// their scriptPubKey once, by validateaddress, and outputs are compared as raw
-// script bytes. Inputs are matched by outpoint, exactly as btcd's filter did
-// internally — see watched.go for how that set is seeded and kept up to date.
+// The ZMQ subscriber. Core publishes every mempool transaction, so each is
+// parsed here and matched against the watched scripts and outpoints.
 
 // outpoint identifies one spendable output.
 type outpoint struct {
@@ -76,10 +67,8 @@ func anyWatched() bool {
     return len(watchedScripts) > 0 || len(watchedOutpoints) > 0
 }
 
-// matches reports whether a parsed transaction pays to or spends from any
-// watched address. It is a pure predicate: the outpoints a transaction *creates*
-// are recorded later by recordOutpoints, on the RPC path, because that is where
-// the txid needed to key them is known.
+// matches reports whether a transaction pays to or spends from any watched
+// address.
 func matches(tx *parsedTx) bool {
     watchedMu.Lock()
     defer watchedMu.Unlock()
@@ -92,10 +81,8 @@ func matches(tx *parsedTx) bool {
     return false
 }
 
-// recordOutpoints remembers every output of a decoded transaction that pays a
-// watched address, so that spending it later is recognised — the same
-// bookkeeping btcd did inside its own filter, which the bot now has to do for
-// itself. Keyed by scriptPubKey so it never depends on address formatting.
+// recordOutpoints remembers the outputs of a transaction that pay a watched
+// address, so spending them is recognised later.
 func recordOutpoints(txid string, vouts []core.Vout) {
     watchedMu.Lock()
     defer watchedMu.Unlock()
@@ -106,11 +93,9 @@ func recordOutpoints(txid string, vouts []core.Vout) {
     }
 }
 
-// parsedTx is the little that matching needs from a serialized transaction: the
-// outpoints it spends and the scripts it pays — plus what the Mini App's live
-// mempool list shows of it: the total its outputs pay, whether it is a
-// coinbase, and where the outputs end, which txid needs to find the
-// non-witness serialization.
+// parsedTx is what is read of a serialized transaction: the outpoints it
+// spends, the scripts it pays, its total output, whether it is a coinbase, and
+// where its outputs end.
 type parsedTx struct {
     inputs        []outpoint
     outputScripts []string
@@ -120,20 +105,8 @@ type parsedTx struct {
     outputsEnd    int
 }
 
-// parseTx walks a serialized transaction far enough to read its inputs and
-// outputs, skipping the witness and locktime it has no use for. It does not
-// compute the txid — matching never needs it, and txid is what does that for
-// the one caller that does.
-//
-// A coinbase is its one input spending the null outpoint.
-//
-// version
-//
-// segwit marker: the real input count follows the flag byte
-//
-// sequence
-//
-// value
+// parseTx reads a serialized transaction's inputs and outputs, skipping the
+// witness and locktime. ok is false when it is malformed.
 func parseTx(raw []byte) (*parsedTx, bool) {
     var r = &reader{buf: raw}
     r.skip(4)
@@ -174,21 +147,14 @@ func parseTx(raw []byte) (*parsedTx, bool) {
     return tx, true
 }
 
-// vsize is a transaction's virtual size, which is what getmempoolinfo's bytes
-// sums: its weight — the non-witness bytes four times, the witness once — over
-// four, rounded up. A segwit transaction's non-witness bytes are all but its
-// marker and flag and the witness between its outputs and its locktime.
+// vsize is a transaction's virtual size: its weight over four, rounded up.
 func vsize(raw []byte, tx *parsedTx) int64 {
     var base = len(raw)
     if tx.segwit { base = tx.outputsEnd + 2 }
     return int64((base*3 + len(raw) + 3) / 4)
 }
 
-// txid is the double SHA-256 of a transaction's non-witness serialization,
-// printed the way Bitcoin displays a hash. A segwit transaction drops the
-// two-byte marker and flag and everything between its outputs and the
-// four-byte locktime at the end. "" when raw stops before the locktime, which
-// parseTx itself tolerates.
+// txid is a transaction's id, or "" when raw stops before the locktime.
 func txid(raw []byte, tx *parsedTx) string {
     if len(raw) < tx.outputsEnd+4 { return "" }
     var h = sha256.New()
@@ -203,8 +169,7 @@ func txid(raw []byte, tx *parsedTx) string {
     return reverseHex(second[:])
 }
 
-// reverseHex renders a 32-byte hash the way Bitcoin displays it: serialized
-// little-endian on the wire, printed big-endian.
+// reverseHex renders a hash in display order, the reverse of its wire order.
 func reverseHex(b []byte) string {
     var flipped = make([]byte, len(b))
     for i := range b { flipped[i] = b[len(b)-1-i] }
@@ -235,9 +200,7 @@ func (r *reader) uint32() (uint32, bool) {
     return binary.LittleEndian.Uint32(b), true
 }
 
-// varInt reads Bitcoin's variable-length integer. Unlike the advertise tool —
-// which only ever writes values below 0xfd — all four forms are reachable here,
-// since transaction input/output counts and script lengths are attacker-chosen.
+// varInt reads Bitcoin's variable-length integer.
 func (r *reader) varInt() (uint64, bool) {
     var first, ok = r.bytes(1)
     if !ok { return 0, false }
@@ -259,39 +222,11 @@ func (r *reader) varInt() (uint64, bool) {
     }
 }
 
-// startZMQ subscribes to Core's block and mempool notifications. Every rawtx is
-// parsed, watched or not, because the Mini App's live mempool list shows each
-// one; a transaction that does not parse is skipped rather than ending the
-// loop, which would silently stop every notification after it. Losing messages
-// while the bot is down is accepted: the block cache backfills on startup and
-// pending confirmation watches were never persisted anyway.
-//
-// Core publishes each topic on whatever address its own -zmqpub* option
-// names, so the topics we want may live on one port or on several. A SUB
-// socket can dial every publisher and receive from all of them, and
-// subscribing to a topic an endpoint never publishes simply yields nothing.
-//
-// A failed read ends the socket rather than being retried on it: the loop
-// closes it, waits zmqRetry and dials every endpoint afresh through subscribe,
-// again every zmqRetry while Core stays down, then resumes reading on the new
-// socket. Only a cancelled context stops it. subscribe is the one way a socket
-// is made, at startup and on a reconnect alike, and closes a socket that fails
-// rather than handing it back half-dialled. Messages published while it
-// reconnects are lost, the same trade as the bot being down.
-//
-// Everything else a block moves is behind this one signal: the
-// four chain scans, and the Mini App's fee and network cards,
-// each of which waits on it alongside a timer of its own. So
-// nothing here computes anything — this loop's job is to say a
-// block arrived, and the work happens on the goroutines that
-// were already going to do it. The confirmation messages are the
-// exception: they are per-block by nature, matching this block's
-// transactions against the watch list.
-//
-// The sequence topic is read for its D event alone — the hash, in display
-// order as hashblock's is, then the byte D — which Core publishes for every
-// block a reorg disconnects, where hashblock names only the new tip. The block
-// cache is rolled back past it.
+// startZMQ subscribes to Core's hashblock, rawtx and sequence topics on every
+// endpoint and handles them in the background. A block signals the scans and
+// sends confirmations, a transaction is recorded and matched, and a
+// disconnected block is rolled back. After a failed read it reconnects every
+// zmqRetry until ctx is cancelled.
 func startZMQ(ctx context.Context, endpoints []string) error {
     if len(endpoints) == 0 { return fmt.Errorf("no ZMQ endpoints configured") }
     var subscribe = func() (zmq4.Socket, error) {
@@ -368,7 +303,5 @@ func startZMQ(ctx context.Context, endpoints []string) error {
     return nil
 }
 
-// zmqRetry is how long the read loop waits before dialling the publishers
-// again after a read failed, and between attempts while they stay down. A
-// variable so a test need not wait; startZMQ reads it once.
+// zmqRetry is how long the read loop waits before reconnecting.
 var zmqRetry = 5 * time.Second

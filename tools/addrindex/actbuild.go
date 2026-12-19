@@ -6,33 +6,18 @@ import "time"
 import "bitnsbot/addrindex"
 import "bitnsbot/logging"
 
-// activeDDL is the table the addresses busy enough to be worth calling out land
-// in: the address, and its transaction count at the time it qualified.
+// activeDDL creates the table of busy addresses: the address and its
+// transaction count.
 const activeDDL = `create table if not exists active (addr TEXT PRIMARY KEY, txs INTEGER NOT NULL)`
 
 // activeMin is how many transactions an address needs before it counts as
 // active.
 var activeMin = 1000
 
-// actbuild walks Core's raw block files and counts, for every address the chain
-// pays to, how many transactions paid to it. Anything past activeMin is written
-// to the active table when the scan finishes.
-//
-// It reads nothing but the files. An earlier version asked the index for each
-// address's history, which is what made the scan impossibly slow: a Lookup walks
-// a shard's every range on disk, and there is one address to ask about per
-// script on the chain. The count is derived from the blocks as they go past
-// instead, so the whole pass is one sequential read.
-//
-// Note what the count now means. The blocks carry outputs, not the undo data a
-// spend would need, so this counts the transactions that **paid to** an address
-// — not those that spent from it. Every address is still seen, since an input
-// can only spend an output paid earlier, but a busy spender whose receipts are
-// few will count lower here than the index would report.
-//
-// Every file, every time. The counts live only in memory, so a partial scan
-// would write partial counts and call them totals — there is no cursor to
-// resume from because a resumed run's numbers would be wrong.
+// actbuild reads Core's raw block files, counts for every address the
+// transactions that paid to it, and writes the ones past activeMin to the
+// active table. Every run reads every file, since the counts are kept only in
+// memory.
 func actbuild(opt *options) {
     if opt.blocks == "" {
         logging.Fatal("actbuild needs -blocks pointing at Core's blocks directory")
@@ -67,11 +52,8 @@ func actbuild(opt *options) {
         blocks, group(int64(scripts)), took(elapsed), group(int64(counts.entries())), len(active), activeMin)
 }
 
-// countFile reads one blk file end to end, counting every address each
-// transaction pays to.
-//
-// one transaction counts once per address, however many of its
-// outputs pay there
+// countFile reads one blk file, counting each address once per transaction
+// that pays it.
 func countFile(name string, key []byte, counts *counter) (blocks, scripts int, err error) {
     var r, oerr = openBlockFile(name, key)
     if oerr != nil { return 0, 0, oerr }
@@ -100,12 +82,8 @@ func countFile(name string, key []byte, counts *counter) (blocks, scripts int, e
     return blocks, scripts, nil
 }
 
-// storeActive writes the qualifying addresses, encoded from the scripts kept
-// when they crossed the threshold, in one transaction. An address already in the
-// table takes the new count.
-//
-// a nonstandard script is not an address, so there is nothing to
-// record for it
+// storeActive writes the qualifying addresses in one transaction, replacing
+// the count of one already there. A script with no address is skipped.
 func storeActive(active map[string]uint32) error {
     var tx, err = db.Begin()
     if err != nil { return err }
@@ -122,11 +100,8 @@ func storeActive(active map[string]uint32) error {
     return tx.Commit()
 }
 
-// progress reports how fast the scan is going and how much longer it has. The
-// rate is measured over the whole run rather than the last chunk: the address
-// rate falls away as the processed set fills up, and a per-chunk figure would
-// swing with it. The estimate is off blocks, which is what actually measures the
-// distance to the tip.
+// progress renders the scan's progress line, with its rate over the whole run
+// and an ETA.
 func progress(started time.Time, first, done, tip, addrs int) string {
     var elapsed = time.Since(started)
     if elapsed <= 0 { return "" }
@@ -145,8 +120,7 @@ func rate(n int, elapsed time.Duration) int64 {
     return int64(float64(n)/elapsed.Seconds() + 0.5)
 }
 
-// group renders a count with spaces between thousands, the way every other
-// figure this repo prints reads.
+// group renders a count with spaces between thousands.
 func group(n int64) string {
     var digits = strconv.FormatInt(n, 10)
     var out []byte

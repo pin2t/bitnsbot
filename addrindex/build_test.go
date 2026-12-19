@@ -5,10 +5,8 @@ import "reflect"
 import "testing"
 import "bitnsbot/core"
 
-// Real blocks from a Bitcoin Core v31.1.0 regtest node, as the per-transaction
-// output and spent-prevout scripts Core itself reported via getblock verbosity 3.
-// block102 has one coinbase and one spend; block103 has a coinbase and two
-// further spends chained off it.
+// blockCase is a regtest block as the output and spent scripts Core reported
+// for each transaction.
 type blockCase struct {
     name    string
     outputs [][]string
@@ -30,9 +28,7 @@ func blockCases() []blockCase {
     }
 }
 
-// indexBlock must dedupe a transaction touching the same address more than once:
-// two outputs to one script, and the same script spent from in the same
-// transaction, are one touch.
+// A transaction touching an address several times is one touch.
 func TestIndexBlockDedups(t *testing.T) {
     var blk = core.Block{Txs: []core.Tx{{
         Outputs: []core.Payment{{Script: []byte("scriptA")}, {Script: []byte("scriptA")}, {Script: []byte("scriptB")}},
@@ -50,12 +46,7 @@ func TestIndexBlockDedups(t *testing.T) {
     }
 }
 
-// Real regtest blocks 102 and 103 chained together: block 102's tx1 pays two
-// fresh addresses, block 103 spends one of them (via tx1) and the other (via
-// tx2) and pays four more. Indexing both blocks must produce the exact chain of
-// touches a wallet's transaction history should show.
-//
-// 0014ca66... is created by block102/tx1 and spent by block103/tx1
+// Two linked regtest blocks index to the expected touches.
 func TestIndexBlockRealChain(t *testing.T) {
     var b102 = testBlock(t, "block102")
     var b103 = testBlock(t, "block103")
@@ -69,7 +60,7 @@ func TestIndexBlockRealChain(t *testing.T) {
     }
 }
 
-// testBlock is a fixture as a Block, built from the scripts the node reported.
+// testBlock is a fixture as a core.Block.
 func testBlock(t *testing.T, name string) core.Block {
     var payments = func(scripts []string) []core.Payment {
         var out []core.Payment

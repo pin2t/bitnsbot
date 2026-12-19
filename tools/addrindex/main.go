@@ -1,8 +1,6 @@
-// Command addrindex builds and queries the bot's address index from the command
-// line. It drives the same addrindex package the bot does, against the same
-// SQLite tables and the same cursor, so an index built here is one the bot can
-// serve and vice versa — point -db at the bot's own database to extend it, or at
-// a file of its own to work on a copy.
+// Command addrindex builds and queries the bot's address index from the
+// command line. It shares the bot's tables and cursor, so -db can be the bot's
+// own database.
 //
 // Usage:
 //
@@ -12,16 +10,12 @@
 //	addrindex richbuild -db rich.db -url http://127.0.0.1:8332
 //	addrindex ababuild  -db abandoned.db -url http://127.0.0.1:8332
 //
-// build catches the index up from its cursor to the chain tip and exits; list
-// prints every transaction the index holds for an address, then a summary;
-// actbuild reads Core's raw block files and records the addresses whose history
-// is longer than -active transactions in a table named active. It talks to no
-// node at all — it reads the files and encodes the addresses itself — so it
-// needs neither -url nor -cookie; richbuild reads the whole chain over RPC and
-// writes what every address holds now to a table named rich, keeping no index
-// at all; ababuild reads it the same way and writes the addresses that still
-// hold coins but whose coins have gone longest without moving, to a table named
-// abandoned.
+// build catches the index up to the chain tip. list prints an address's
+// transactions and a summary. actbuild reads Core's block files and records
+// the addresses with more than -active transactions in the active table.
+// richbuild writes what every address holds to the rich table, and ababuild
+// the addresses whose coins have gone longest without moving to the abandoned
+// table.
 package main
 
 import "context"
@@ -36,9 +30,7 @@ import "bitnsbot/core"
 import "bitnsbot/cursors"
 import "bitnsbot/logging"
 
-// options are the flags every command shares. Every command that talks to a
-// node does it over JSON-RPC, so one -url and one set of credentials cover the
-// builds and the lookups alike.
+// options are the flags every command shares.
 type options struct {
     db      string
     url     string
@@ -94,11 +86,8 @@ func usage() {
     fmt.Fprintln(os.Stderr, "  ababuild  rank the addresses that hold coins by how long since their coins last moved")
 }
 
-// build, list and actbuild open -db as the index; richbuild and ababuild open it
-// as their own store instead, which holds no index, so opening it as one would
-// create an empty index beside the tables actually being worked on. list only
-// reads, so a -db that does not exist is a mistyped path rather than an index to
-// create.
+// main runs the named command. build, list and actbuild open -db as the index,
+// richbuild and ababuild as a store of their own.
 func main() {
     if len(os.Args) < 2 {
         usage()
@@ -141,15 +130,8 @@ func main() {
 // db is the open index, shared by the commands.
 var db *sql.DB
 
-// openIndex opens the database with the pragmas the bot opens its own with —
-// WAL, so the index can be read while a build writes it, and a busy timeout, so
-// a bot sharing the file makes this wait rather than fail — and hands the handle
-// to the packages that create, read and write the index's tables, exactly as the
-// bot's openDB does.
-//
-// existing is list's: SQLite would otherwise create the file and answer with an
-// empty index, which reads like a build that never ran rather than a mistyped
-// path.
+// openIndex opens the database and creates the index's tables when they are
+// missing. With existing set, a file that is not there is an error.
 func openIndex(path string, existing bool) error {
     if existing {
         if _, err := os.Stat(path); err != nil { return err }
@@ -162,10 +144,7 @@ func openIndex(path string, existing bool) error {
     return addrindex.Init(db)
 }
 
-// build catches the index up to the tip and exits, where the bot's one index
-// catch-up goroutine keeps polling. Both drive the same addrindex package
-// against the same cursor, so both chunk and advance it identically and either
-// can resume what the other started.
+// build catches the index up to the tip and exits.
 func build(opt *options) {
     if err := core.Init(opt.url, opt.user, opt.pass, opt.cookie); err != nil { logging.Fatal("RPC client: %v", err) }
     var ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
@@ -190,7 +169,7 @@ func build(opt *options) {
     fmt.Printf("Built %d blocks up to %d in %s\n", at-from+1, at, took(time.Since(started)))
 }
 
-// took renders a duration the way a person reads one off a long-running build.
+// took renders a duration for a person to read.
 func took(d time.Duration) string {
     switch {
     case d < time.Minute:

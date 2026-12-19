@@ -5,8 +5,7 @@ import "testing"
 import "bitnsbot/core"
 import "bitnsbot/core/coretest"
 
-// Verbosity 2 gives prevouts and a fee for a confirmed transaction, which is what
-// lets txInputs skip fetching prevouts entirely.
+// A confirmed transaction carries its fee and prevouts.
 func TestCoreGetRawTransactionPrevouts(t *testing.T) {
     coretest.Start(t, func(method string, params []any) (any, error) {
         if method != "getrawtransaction" {

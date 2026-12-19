@@ -1,23 +1,18 @@
-// Package lru is a small generic LRU cache with optional per-entry expiry. It is
-// shared rather than duplicated: the Bitcoin Core client bounds its block caches
-// with it, i18n bounds the chat→language map, and the Mini App bounds its
-// rendered-card cache.
+// Package lru is a small generic LRU cache with optional per-entry expiry.
 package lru
 
 import "container/list"
 import "time"
 
-// Cache is safe for concurrent use only when the caller serialises access — each
-// user of it already holds a mutex of its own. Note Get is a *write*: it drops
-// an entry it finds expired, so it needs the same lock Put does.
+// Cache is an LRU cache. It does no locking of its own, and Get modifies it,
+// so callers must serialise every call.
 type Cache[K comparable, V any] struct {
     capacity int
     items    map[K]*list.Element
     lru      *list.List
 }
 
-// expires is zero for an entry that never goes stale on its own, which is what
-// Put stores; only PutTTL sets it.
+// entry is one cached value. expires is zero for an entry that never expires.
 type entry[K comparable, V any] struct {
     key     K
     value   V
@@ -32,9 +27,7 @@ func New[K comparable, V any](capacity int) *Cache[K, V] {
     }
 }
 
-// Get reports a miss for an entry past its expiry, and drops it on the way out.
-// Expiry is checked here and nowhere else: nothing sweeps in the background, so
-// an entry nobody asks for simply sits until eviction reclaims it.
+// Get returns the value under key. An expired entry is a miss and is dropped.
 func (c *Cache[K, V]) Get(key K) (V, bool) {
     if el, ok := c.items[key]; ok {
         var e = el.Value.(*entry[K, V])
@@ -75,7 +68,7 @@ func (c *Cache[K, V]) put(key K, value V, expires time.Time) {
     }
 }
 
-// Delete drops one entry, for a caller that knows it has gone stale.
+// Delete drops one entry.
 func (c *Cache[K, V]) Delete(key K) {
     if el, ok := c.items[key]; ok {
         c.lru.Remove(el)
@@ -83,7 +76,7 @@ func (c *Cache[K, V]) Delete(key K) {
     }
 }
 
-// Clear drops every entry, for a cache whose whole contents go stale at once.
+// Clear drops every entry.
 func (c *Cache[K, V]) Clear() {
     c.items = make(map[K]*list.Element)
     c.lru.Init()

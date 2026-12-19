@@ -8,37 +8,11 @@ import "bitnsbot/addrindex"
 import "bitnsbot/core"
 import "bitnsbot/logging"
 
-// ababuild finds the coins nobody has touched for longest: the addresses that
-// hold a balance and whose last operation — coins received, or coins spent from
-// them — is further back than anyone else's. It reads the chain exactly as
-// richbuild does, every block and the prevouts its inputs spend over Core's RPC,
-// and keeps one more thing per script as it goes: the block time it last moved
-// coins at.
-//
-// Either side counts, because either side is the coins moving. An address paid
-// last year has not been silent for a decade, whoever sent the payment, so a
-// receipt resets the clock exactly as a spend does. That is also what makes a
-// resumed run exact: the only scripts a stored state leaves out are those holding
-// nothing, and the payment that ever brings one back is itself later than
-// anything it did before.
-//
-// The shape of the run is richbuild's, and for the same reasons: movements go to
-// sharded files as the chain is read, because neither the movements nor the
-// running total fit in memory (see shards.go); the shards are summed
-// afterwards, -sum of them at once, since each one is independent of the others;
-// and every funded script is written to the database before the answer is
-// selected, because the scripts of one address land in different shards and no
-// shard can rank an address it holds only part of. See abadb.go for what the
-// database ends up holding.
-//
-// A run that carries on from a stored height starts with what that height
-// left: every balance goes back in as one movement, carrying the date it was
-// stored with, so the shards hold the whole history and not just this run's
-// part of it. A script that held nothing at that height is not stored and so
-// is not carried, which costs nothing: it can only reach the answer table by
-// being paid again, and that payment is later than anything the dropped row
-// knew. TestAbaBuildCarriesStateForward pins the two runs landing on one
-// list.
+// ababuild ranks the addresses that hold a balance by how long ago they last
+// received or spent coins, and writes the longest silent ones to the abandoned
+// table. It reads the chain as richbuild does: movements go to sharded files,
+// the shards are summed, every funded script is stored, and the ranking is
+// selected from that. A later run carries on from the stored height.
 func ababuild(opt *options) error {
     if opt.db == "" {
         return fmt.Errorf("ababuild writes SQLite: name the database with -db")
@@ -100,32 +74,21 @@ func ababuild(opt *options) error {
     return rank(store, opt, tip, started)
 }
 
-// move is what one script did over the stretch of chain a buffer or a shard
-// covers: how much its balance changed, and when it last changed.
+// move is what one script did over a stretch of chain: how much its balance
+// changed, and when it last changed.
 type move struct {
     sat  int64
     last int64
 }
 
-// at folds one movement in, taking the later of two dates rather than the one
-// from the later block. Block timestamps are not strictly ordered — a miner's
-// clock may legitimately run up to two hours behind the block before it — so a
-// movement in a later block can carry an earlier date than one before it, and
-// reading the ranking off that would make an address look more abandoned than it
-// is.
+// at folds one movement in, keeping the latest date.
 func (m *move) at(sat, when int64) {
     m.sat += sat
     if when > m.last { m.last = when }
 }
 
-// track walks the blocks, turning each into the movements it makes and the dates
-// they happened on, and buffering them until there are enough to write out.
-//
-// The outputs Core's UTXO set never held are taken back out of the
-// balance, but not out of the date: a script whose only payment is one
-// of these ends up holding nothing and never reaches the answer table,
-// and every other script involved was paid again by the copy that did
-// survive, which is later and therefore wins the max anyway.
+// track walks the blocks, buffering each one's movements and their dates and
+// writing them to the shards when the buffer is full.
 func track(ctx context.Context, sh *shards, opt *options,
     chain string, from, tip int, total int64, started time.Time) (string, error) {
     var buf = make(map[string]move, opt.batch)
@@ -159,17 +122,7 @@ func track(ctx context.Context, sh *shards, opt *options,
 }
 
 // spill writes the buffered movements to their shards and empties the buffer.
-//
-// Nothing is dropped for netting to zero, which is where this parts company with
-// richbuild's flush: an address funded and emptied again inside one buffer adds
-// nothing to anybody's balance, but it did move coins, and when it last moved
-// them is what is being measured. Dropping it would be very nearly safe — a
-// script never paid again holds nothing and is left out of the answer anyway,
-// and one that is paid again is paid in a later block. The exception is that
-// block timestamps are not strictly ordered: a later block may carry an earlier
-// time, so the date dropped here can be the latest that script ever had. Which
-// movements share a buffer is an accident of -batch, and the answer should not
-// be. The cost of keeping them is a fuller shard file, which is disk.
+// A movement that nets to zero is kept for its date.
 func spill(sh *shards, buf map[string]move) error {
     for script, m := range buf {
         if err := sh.putAt(script, m.sat, m.last); err != nil { return err }
@@ -178,26 +131,8 @@ func spill(sh *shards, buf map[string]move) error {
     return nil
 }
 
-// combine adds the shards up and writes every funded script to the state. The
-// shards are independent — a script's every movement is in exactly one of them —
-// so -sum of them are summed at once, which is what turns a long single-threaded
-// tail into a job the machine's cores share. It is also what sets the run's peak
-// memory: one shard's scripts are in a map while it is being summed, so -sum
-// times the largest shard is the figure to watch, and -shards is the lever that
-// makes each one smaller.
-//
-// The database takes one writer whatever else is going on, so the rows go in
-// under a lock while the summing that produced them does not.
-//
-// The addresses are encoded here rather than under the lock:
-// hashing a script is the expensive part of this loop, and there
-// are tens of millions of them, so doing it while another shard
-// is being summed is the point of summing several at once.
-//
-// A balance cannot go below zero on a chain that only ever
-// spends outputs that exist, so one that does means this
-// run's own arithmetic is wrong somewhere — say so rather
-// than write it.
+// combine sums the shards, -sum of them at once, and writes every funded
+// script to the state. A negative balance is an error.
 func combine(store *abaStore, sh *shards, opt *options, tip int, hash string) error {
     var st, err = store.newState()
     if err != nil { return err }
@@ -285,10 +220,9 @@ func combine(store *abaStore, sh *shards, opt *options, tip int, hash string) er
     return st.commit(tip, hash)
 }
 
-// alreadyBuilt is the run that has nothing to scan. It still rebuilds the answer
-// table when that table is behind the state it comes from — which is how a run
-// interrupted after the state was committed finishes the job rather than
-// starting over — or when it was built with a different -min or -top.
+// alreadyBuilt is the run that has nothing to scan. It rebuilds the answer
+// table when it is behind the state or was built with a different -min or
+// -top.
 func alreadyBuilt(store *abaStore, opt *options, at, tip int) error {
     var builtAt, ok, err = store.height("abandoned")
     if err != nil { return err }
@@ -302,9 +236,8 @@ func alreadyBuilt(store *abaStore, opt *options, at, tip int) error {
     return rank(store, opt, at, time.Now())
 }
 
-// sameFlags reports whether the stored answer table was selected with the
-// thresholds this run was given. It is not enough to be at the right height: a
-// new -top or -min asks a different question of the same state.
+// sameFlags reports whether the stored answer table was selected with this
+// run's -min and -top.
 func sameFlags(store *abaStore, opt *options) (bool, error) {
     for key, want := range map[string]string{
         "min": fmt.Sprint(opt.min),
@@ -317,9 +250,7 @@ func sameFlags(store *abaStore, opt *options) (bool, error) {
     return true, nil
 }
 
-// rank rebuilds the answer table out of the stored state and prints what the run
-// left, including the span of dates the list covers — which is the one figure
-// that says whether the threshold reached anywhere interesting.
+// rank rebuilds the answer table from the stored state and prints a summary.
 func rank(store *abaStore, opt *options, height int, started time.Time) error {
     var built = time.Now()
     var rows, err = store.shortlist(opt.min, opt.top, height)
@@ -335,5 +266,5 @@ func rank(store *abaStore, opt *options, height int, started time.Time) error {
     return nil
 }
 
-// date renders a stored lastTx, which is a block's own timestamp.
+// date renders a block's timestamp.
 func date(unix int64) string { return time.Unix(unix, 0).UTC().Format("2 January 2006") }

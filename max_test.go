@@ -18,8 +18,7 @@ import "bitnsbot/txwatches"
 import "bitnsbot/watches"
 import "bitnsbot/servers"
 
-// fakeMax stands in for the MAX Bot API, recording each request's path,
-// Authorization header and decoded body.
+// fakeMax stands in for the MAX Bot API, recording each request.
 type fakeMax struct {
     mu       sync.Mutex
     paths    []string
@@ -44,14 +43,13 @@ func (f *fakeMax) server(t *testing.T) *httptest.Server {
     return srv
 }
 
-// useMax points the max package at f, which is where every reply the test
-// provokes on MAX is then sent.
+// useMax points the max package at f.
 func useMax(t *testing.T, f *fakeMax) {
     t.Helper()
     if err := max.Start(max.Options{Token: "MAXTOKEN", APIBaseURL: f.server(t).URL}); err != nil { t.Fatal(err) }
 }
 
-// lastText is the text of the last message the fake MAX was asked to send.
+// lastText is the text of the last message sent.
 func (f *fakeMax) lastText(t *testing.T) string {
     t.Helper()
     f.mu.Lock()
@@ -70,14 +68,11 @@ func TestMaxBotStartedSendsStart(t *testing.T) {
     if startText("ru") == startText("") { t.Fatal("start text is not translated") }
 }
 
-// maxExample is a real message_created update, as MAX sent it.
+// maxExample is a message_created update as MAX sends it.
 const maxExample = `{"message":{"recipient":{"chat_type":"dialog","chat_id":376690654,"user_id":514924285},"timestamp":1791551633577,"body":{"mid":"mid.000000001673d7de01a120cc78a96a52","seq":117411127858129490,"text":"/start"},"sender":{"user_id":146983203,"first_name":"Илья","is_bot":false,"last_name":"","last_activity_time":1791551634000,"name":"Илья"}},"timestamp":1791551633577,"user_locale":"ru","update_type":"message_created"}`
 
-// The bot's MAX side as main starts it, end to end: an update POSTed to the
-// webhook is a command, run through the same handlers Telegram's are and
-// answered through the Bot API in the update's user_locale — the example MAX
-// sent is /start in Russian. A message from a bot is not answered, so the bot
-// never talks to itself, and a tapped button runs /info.
+// Updates posted to the MAX webhook run commands and button taps, answered in
+// the user's language. A bot's message is not answered.
 func TestMaxWebhookRunsCommands(t *testing.T) {
     var f = &fakeMax{}
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -107,10 +102,7 @@ func TestMaxWebhookRunsCommands(t *testing.T) {
     if f.lastText(t) != "Bitcoin node connection is not configured" { t.Fatalf("sent %q", f.lastText(t)) }
 }
 
-// A watch made on MAX is filed under "max", and the platform is what scopes
-// every watch command: Telegram's chat 5 neither lists nor removes MAX's chat 5's
-// watch, and the other way round. The bare /watch's pending argument is MAX's
-// own too.
+// Watches and pending arguments are kept apart by platform.
 func TestMaxWatchesAreScopedToThePlatform(t *testing.T) {
     var tgSent []string
     var tg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,8 +142,7 @@ func TestMaxWatchesAreScopedToThePlatform(t *testing.T) {
     if list, _ = watches.List(); len(list) != 0 { t.Fatalf("left %+v", list) }
 }
 
-// A reply on MAX carries the same buttons a Telegram one does: the ids chosen
-// by buttonIDs, laid out as MAX's inline keyboard.
+// A reply on MAX carries its ids as buttons.
 func TestMaxSendCarriesButtons(t *testing.T) {
     var f = &fakeMax{}
     useMax(t, f)
@@ -161,8 +152,7 @@ func TestMaxSendCarriesButtons(t *testing.T) {
     if string(raw) != want { t.Fatalf("attachments\n got %s\nwant %s", raw, want) }
 }
 
-// A confirmation goes out on the platform its watch was made on: the MAX
-// chat's on MAX, the Telegram chat's on Telegram, though both are chat 7.
+// A confirmation goes out on the platform its watch was made on.
 func TestMaxConfirmationGoesToItsPlatform(t *testing.T) {
     var tgMu sync.Mutex
     var tgSent []string
@@ -195,9 +185,7 @@ func TestMaxConfirmationGoesToItsPlatform(t *testing.T) {
     if len(tgSent) != 1 || !strings.Contains(tgSent[0], "(on telegram)") { t.Fatalf("Telegram got %q", tgSent) }
 }
 
-// The MAX Mini App is built from the same appSource as Telegram's, for the MAX
-// platform: its watch list is MAX's alone, a watch it files is filed under
-// "max" and named there, and Telegram's chat of the same number sees none of it.
+// The MAX Mini App lists and files only MAX's watches.
 func TestMaxAppSourceActsOnMaxWatches(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil { t.Fatal(err) }
     defer closeDB()
@@ -222,8 +210,7 @@ func TestMaxAppSourceActsOnMaxWatches(t *testing.T) {
     if list = opt.Watches(5); len(list.Addresses) != 0 { t.Fatalf("left %+v", list) }
 }
 
-// A field block keeps its <pre> and its aligned labels on Telegram, and reaches
-// MAX as plain lines with one space after each label.
+// A field block is aligned on Telegram and plain on MAX.
 func TestMaxFieldsAreNotAligned(t *testing.T) {
     var tgSent []string
     var tg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

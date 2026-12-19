@@ -8,8 +8,7 @@ import "testing"
 import "time"
 import "bitnsbot/app"
 
-// getLang is get() with an Accept-Language header, which is all a plain browser
-// offers.
+// getLang is get with an Accept-Language header.
 func getLang(h http.Handler, path, initData, accept string) *httptest.ResponseRecorder {
     var r = httptest.NewRequest("GET", path, nil)
     if initData != "" { r.Header.Set("X-Telegram-Init-Data", initData) }
@@ -19,9 +18,7 @@ func getLang(h http.Handler, path, initData, accept string) *httptest.ResponseRe
     return w
 }
 
-// initDataLang is a signed payload for a Telegram user whose client is set to
-// lang, which is the setting the page follows when the app is opened from the
-// bot.
+// initDataLang is a signed payload for a user whose client is set to lang.
 func initDataLang(token, lang string) string {
     return signInitData(token, map[string]string{
         "auth_date": strconv.FormatInt(time.Now().Unix(), 10),
@@ -30,9 +27,7 @@ func initDataLang(token, lang string) string {
     })
 }
 
-// Every language has a page, and each parses — a broken translation would take
-// the binary down at startup rather than at the first request, so this is worth
-// pinning even though parsePages panics.
+// Every language has a page that parses.
 func TestEveryLanguageHasAPage(t *testing.T) {
     for _, lang := range langs {
         if templates[lang] == nil {
@@ -44,11 +39,7 @@ func TestEveryLanguageHasAPage(t *testing.T) {
     }
 }
 
-// A plain browser has only Accept-Language.
-//
-// nothing we have a page for falls back rather than failing
-//
-// a language we do have, behind one we do not
+// Accept-Language picks the page, and an unknown language gives English.
 func TestAcceptLanguagePicksThePage(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options())
     for _, c := range []struct{ accept, want, marker string }{
@@ -69,10 +60,7 @@ func TestAcceptLanguagePicksThePage(t *testing.T) {
     }
 }
 
-// Quality decides the order, not the order the header is written in — reading it
-// left to right would answer "en;q=0.1,ru" in English.
-//
-// a malformed q keeps the default of 1.0 rather than sinking the language
+// The languages are tried by quality, a malformed one counting as 1.0.
 func TestAcceptLanguageHonoursQuality(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options())
     if got := getLang(h, "/", "", "en;q=0.1,ru;q=0.9").Header().Get("Content-Language"); got != "ru" {
@@ -83,16 +71,7 @@ func TestAcceptLanguageHonoursQuality(t *testing.T) {
     }
 }
 
-// Opened from Telegram, the page follows the user's own client setting — which
-// Telegram signs — over whatever the webview asks for.
-//
-// a regional variant is still the language it is a variant of
-//
-// A user language we have no page for falls through to what the webview
-// asks for rather than jumping to English: a reader whose Telegram is set
-// to Japanese on a Spanish phone is better served in Spanish.
-//
-// with nothing left to fall back to, English
+// The language in initData comes before Accept-Language.
 func TestInitDataLanguageWins(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options())
     var w = getLang(h, "/fees", initDataLang("TESTTOKEN", "ru"), "en-US,en;q=0.9")
@@ -114,12 +93,7 @@ func TestInitDataLanguageWins(t *testing.T) {
     }
 }
 
-// The cache is keyed by URL, which is the same for every reader — so without the
-// language in the key one reader's page is served to the next in the wrong one.
-//
-// fill the cache in English first, then ask in Russian
-//
-// and back again, to catch a key that collapses the other way
+// Each language has its own cached page.
 func TestCacheIsPerLanguage(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork(), m: liveMarket(), b: liveBlocks()}.options())
     for _, path := range []string{"/", "/fees", "/network", "/market", "/blocks"} {
@@ -137,8 +111,7 @@ func TestCacheIsPerLanguage(t *testing.T) {
     }
 }
 
-// notify has to drop the card in every language, or the readers of the ones it
-// missed keep the stale copy until the TTL runs out.
+// notify drops a card in every language.
 func TestNotifyClearsEveryLanguage(t *testing.T) {
     var src = newCounting()
     var h = handler(t, "TESTTOKEN", src.options())
@@ -152,10 +125,7 @@ func TestNotifyClearsEveryLanguage(t *testing.T) {
     }
 }
 
-// The translated pages are whole second copies of the page, so everything the
-// English one is pinned for has to hold in them too.
-//
-// the cards and the tab bar are all present, whatever the words are
+// Every translated page renders completely.
 func TestTranslatedPagesRenderCompletely(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork(), m: liveMarket(), b: liveBlocks()}.options())
     for _, lang := range langs {
@@ -172,10 +142,7 @@ func TestTranslatedPagesRenderCompletely(t *testing.T) {
     }
 }
 
-// langSpy records the language each Options call was made in. The details rows,
-// a block row's miner and a market period are main's words rather than the
-// page's, so the reader's language has to reach Options — which is invisible in
-// the response when the fake has nothing translated to render.
+// langSpy records the language each Source method was called in.
 type langSpy struct {
     fakeSource
     seen *[]string
@@ -223,7 +190,7 @@ func (s langSpy) MinerChart(lang, name, data, period string) app.Chart {
 
 func (s langSpy) options() app.Source { return s }
 
-// and an English reader is asked in English, not in whoever came first
+// Every Source method is asked in the reader's language.
 func TestSourceIsAskedInTheReadersLanguage(t *testing.T) {
     var seen []string
     var h = handler(t, "TESTTOKEN", langSpy{fakeSource{f: liveFees(), n: liveNetwork(),

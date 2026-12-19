@@ -3,10 +3,7 @@ package main
 import "testing"
 import "time"
 
-// English is the default table now, not nil: a source string still passes
-// straight through, but a context key resolves to the word it stands for.
-//
-// a plain source string is its own translation and is not in the table
+// English passes a source string through and resolves a context key.
 func TestEnglishIsTheDefault(t *testing.T) {
     for _, lang := range []string{"", "en", "zz"} {
         if got := i18nl(lang); got == nil {
@@ -24,9 +21,7 @@ func TestEnglishIsTheDefault(t *testing.T) {
     }
 }
 
-// A context key is not a word — it is a key. Every language needs its own, or a
-// reader is shown "average-tx" where a word belongs. i18n-vet catches the ones
-// that appear at a call site; this catches a key added to English alone.
+// Every context key is translated in every language.
 func TestContextKeysAreTranslated(t *testing.T) {
     for key := range english {
         for lang, table := range langTrans {
@@ -37,8 +32,7 @@ func TestContextKeysAreTranslated(t *testing.T) {
     }
 }
 
-// The whole point of the key: one English word, two Russian words, chosen by
-// where it sits.
+// "average" translates differently for fees and for sizes.
 func TestAverageDependsOnWhatItAverages(t *testing.T) {
     var fee, size = i18nl("ru").String("average"), i18nl("ru").String("average-tx")
     if fee != "средняя" || size != "средний" {
@@ -49,8 +43,7 @@ func TestAverageDependsOnWhatItAverages(t *testing.T) {
     }
 }
 
-// Russian has three forms and picks by the last two digits — 11-14 are the
-// exception to 1 and 2-4 — where English and Spanish have two, and zero is plural.
+// Each language picks its plural form by its own rule.
 func TestPlural(t *testing.T) {
     var cases = []struct {
         lang string
@@ -71,9 +64,7 @@ func TestPlural(t *testing.T) {
     }
 }
 
-// The examples the change was asked for, end to end through the formatters:
-// a relative time and a period in each language, and a duration after "after",
-// which Russian puts in the accusative.
+// Relative times, periods and durations use the right plural forms.
 func TestPluralUnits(t *testing.T) {
     var now = time.Now()
     var cases = []struct {
@@ -105,9 +96,7 @@ func TestPluralUnits(t *testing.T) {
     }
 }
 
-// i18n-vet checks the keys call sites name; this checks the table itself, so a
-// key added to English for a call site still being written is not left
-// untranslated, and a language does not keep a key English has dropped.
+// Every language has the same plural keys as English.
 func TestPluralsCoverEveryLanguage(t *testing.T) {
     for lang, table := range plurals {
         for key := range plurals["en"] {

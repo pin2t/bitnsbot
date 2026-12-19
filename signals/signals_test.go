@@ -3,7 +3,7 @@ package signals
 import "sync"
 import "testing"
 
-// and only those waiting on that name
+// A signal wakes every subscriber to its name and no others.
 func TestFireWakesEverySubscriber(t *testing.T) {
     Reset()
     var a, b = Subscribe(Block), Subscribe(Block)
@@ -23,9 +23,8 @@ func TestFireWakesEverySubscriber(t *testing.T) {
     }
 }
 
-// The channel holds one pending signal: a scan busy through three blocks wakes
-// once more when it finishes, not three times over the same catch-up. And a fire
-// must never block the handler that makes it — which is a ZMQ read loop.
+// Signals sent while one is pending are folded into it, and sending never
+// blocks.
 func TestFireCoalescesAndNeverBlocks(t *testing.T) {
     Reset()
     var ch = Subscribe(Block)
@@ -48,8 +47,7 @@ func TestFireWithNobodyListening(t *testing.T) {
     Send("nobody has this one")
 }
 
-// Fired from the ZMQ read loop while subscribers are starting up, so both sides
-// are locked.
+// Sending and subscribing are safe at once.
 func TestConcurrentFireAndSubscribe(t *testing.T) {
     Reset()
     var wg sync.WaitGroup

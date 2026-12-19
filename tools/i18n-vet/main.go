@@ -1,31 +1,24 @@
-// i18n-vet checks that every i18n translation covers all format strings used in
-// the codebase with matching format specifiers.
+// i18n-vet checks that every language in i18n.go translates every string the
+// code looks up.
 //
 // Usage:
 //
 //	i18n-vet <directory>
 //
-// The tool walks all .go files recursively under <directory>, finds every
-// i18n(…)/i18nl(…).Sprintf("format", …) and .String("s") call, and verifies that
-// each format string appears in every translation section of i18n.go. Translation
-// sections are delimited by comments:
+// It finds the string literals in i18n(…)/i18nl(…) .String and .Sprintf calls,
+// and checks that each is in every translation section with the same format
+// verbs. Sections are delimited by comments:
 //
 //	// i18n-vet:translation <lang>
-//	    …
+//	…
 //	// i18n-vet:end translation
 //
-// For each translation, the tool checks that the translated string has the same
-// number and types of format specifiers as the original.
-//
-// It also finds every i18np(…).Plural(n, "key") call and checks the key against
-// every plural section, delimited the same way:
+// It also checks the key of every i18np(…).Plural call against every plural
+// section, where it must have two or three forms with one %d each:
 //
 //	// i18n-vet:plurals <lang>
-//	    "key": {"%d form", …},
+//	"key": {"%d form", …},
 //	// i18n-vet:end plurals
-//
-// Each language must have the key, with two or three forms, and every form must
-// hold exactly one %d, since Plural formats the count and nothing else.
 package main
 
 import "bytes"
@@ -39,12 +32,11 @@ import "regexp"
 import "sort"
 import "strings"
 
-// formatVerbs extracts the sequence of format verbs from a format string,
-// ignoring flags, width, precision, and index. For example "%+3.1f" → "f",
-// "%*s" → "s", "%[1]d" → "d".
+// formatVerbRE matches one format verb with its flags, width, precision and
+// index.
 var formatVerbRE = regexp.MustCompile(`%[+#\-0 ]*\[?(\d*)\]?\.?(\d*)([sdfvtqxbcegGp])`)
 
-// m[3] is the verb letter
+// formatVerbs returns the verbs of a format string: "%+3.1f" gives "f".
 func formatVerbs(s string) string {
 	var verbs []string
 	for _, m := range formatVerbRE.FindAllStringSubmatch(s, -1) {
@@ -141,17 +133,8 @@ func main() {
 	}
 }
 
-// extractI18nStrings walks an AST and returns every string literal passed as the
-// first argument to i18n(…)/i18nl(…).Sprintf or .String, and separately every
-// key passed as the second argument to i18np(…).Plural, which takes the count
-// first.
-//
-// The receiver must be i18n(…) — a chat's language — or i18nl(…), the
-// same lookup by language code, which is how the Mini App translates.
-//
-// First argument is the format string
-//
-// Unquote the string literal
+// extractI18nStrings returns the string literals looked up through i18n(…) and
+// i18nl(…), and the keys passed to i18np(…).Plural.
 func extractI18nStrings(f *ast.File) ([]string, []string) {
 	var found []string
 	var keys []string
@@ -185,7 +168,7 @@ func extractI18nStrings(f *ast.File) ([]string, []string) {
 	return found, keys
 }
 
-// stringLiteral unquotes a Go string literal, handling both regular and raw strings.
+// stringLiteral unquotes a Go string literal.
 func stringLiteral(s string) (string, error) {
 	if len(s) >= 2 && s[0] == '`' && s[len(s)-1] == '`' {
 		return s[1 : len(s)-1], nil
@@ -214,11 +197,8 @@ func stringLiteral(s string) (string, error) {
 	return "", fmt.Errorf("not a string literal: %s", s)
 }
 
-// parseTranslationSections reads i18n.go and extracts translation sections
-// delimited by // i18n-vet:translation <lang> and // i18n-vet:end translation.
-// Returns a map from language code to trans map.
-//
-// Matches a translation entry: "key": "value",
+// parseTranslationSections reads the translation sections of i18n.go, by
+// language.
 func parseTranslationSections(path string) (map[string]map[string]string, error) {
 	var data, err = os.ReadFile(path)
 	if err != nil { return nil, err }
@@ -262,9 +242,8 @@ func parseTranslationSections(path string) (map[string]map[string]string, error)
 	return result, nil
 }
 
-// parsePluralSections reads i18n.go and extracts the plural sections delimited
-// by // i18n-vet:plurals <lang> and // i18n-vet:end plurals, each entry a key and
-// its forms on one line: "key": {"%d form", "%d forms"},
+// parsePluralSections reads the plural sections of i18n.go, by language. Each
+// entry is on one line.
 func parsePluralSections(path string) (map[string]map[string][]string, error) {
 	var data, err = os.ReadFile(path)
 	if err != nil { return nil, err }
@@ -298,5 +277,4 @@ func parsePluralSections(path string) (map[string]map[string][]string, error) {
 	return result, nil
 }
 
-// Ensure deterministic iteration order for stable output.
 var _ = sort.Strings

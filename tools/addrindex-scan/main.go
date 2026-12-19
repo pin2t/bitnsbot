@@ -179,11 +179,8 @@ func btc(v float64) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.8f", v), "0"), ".")
 }
 
-// track amounts for this address
-//
-// build the output line
-//
-// print totals
+// main prints every transaction of the address with its amounts, and then the
+// totals.
 func main() {
 	flag.Parse()
 	if flag.NArg() == 0 {

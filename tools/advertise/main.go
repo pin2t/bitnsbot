@@ -1,11 +1,6 @@
-// Command advertise announces a Bitcoin node address to the peers btcd knows
-// about. It reads btcd's peers.json, and for every IPv4 peer in it performs the
-// P2P version/verack handshake and sends an addr message naming the address to
-// advertise, which is how a node's address spreads through the gossip network.
-//
-// The wire format is built by hand on the standard library — the handshake needs
-// only three message types, which is far less than pulling in a full node's wire
-// package (and matches how the rest of this repo treats dependencies).
+// Command advertise announces a Bitcoin node's address to known peers. It
+// reads the peers from a peers.json or peers.dat file, and for every IPv4 one
+// performs the P2P version/verack handshake and sends an addr message.
 package main
 
 import "bytes"
@@ -34,26 +29,21 @@ var limit = flag.Int("limit", 0, "contact at most this many peers (0 = all of th
 var liveOnly = flag.Bool("live", false, "only contact peers btcd has successfully connected to before; most of peers.json is unverified gossip that never answers")
 var verbose = flag.Int("verbose", 0, "log verbosity: 0=summary and errors, 1=+one line per peer")
 
-// mainnetMagic prefixes every message on Bitcoin mainnet; a peer drops anything
-// that starts with anything else.
+// mainnetMagic prefixes every message on Bitcoin mainnet.
 const mainnetMagic = 0xd9b4bef9
 
 const protocolVersion = 70016
 const userAgent = "/bitnsbot-advertise:0.1/"
 
-// advertisedServices is what we claim the advertised node offers — NODE_NETWORK
-// (a full node serving blocks) plus NODE_WITNESS. Peers weigh this when deciding
-// whether to keep and relay an address.
+// advertisedServices is what the advertised node is said to offer:
+// NODE_NETWORK and NODE_WITNESS.
 const advertisedServices = 1 | 8
 
-// maxPayload caps what we will read from a peer. Nothing in a handshake is large;
-// this only exists so a hostile peer can't announce a huge length and make us
-// allocate for it.
+// maxPayload bounds what is read from a peer.
 const maxPayload = 4 << 20
 
-// message wraps a payload in the Bitcoin message envelope: magic, the 12-byte
-// null-padded command name, the payload length, and the first four bytes of the
-// double SHA-256 of the payload as a checksum.
+// message wraps a payload in the Bitcoin message envelope: magic, padded
+// command, length and checksum.
 func message(command string, payload []byte) []byte {
     var buf = make([]byte, 24+len(payload))
     binary.LittleEndian.PutUint32(buf[0:4], mainnetMagic)
@@ -66,8 +56,8 @@ func message(command string, payload []byte) []byte {
     return buf
 }
 
-// netAddress encodes the 26-byte network address used inside a version message:
-// services, the IP as IPv4-mapped IPv6, and the port in network byte order.
+// netAddress encodes a 26-byte network address: services, IPv4-mapped IP and
+// port.
 func netAddress(services uint64, ip net.IP, port uint16) []byte {
     var b = make([]byte, 26)
     binary.LittleEndian.PutUint64(b[0:8], services)
@@ -82,11 +72,8 @@ func nonce() uint64 {
     return binary.LittleEndian.Uint64(b[:])
 }
 
-// versionPayload builds our side of the handshake. We claim no services (we serve
-// nothing) and set relay=0 so the peer doesn't start streaming transactions at a
-// connection we are about to close. The user agent is length-prefixed by a
-// varint, but only its one-byte form is written: the general encoding starts at
-// 0xfd, and this string is 24 characters.
+// versionPayload builds our version message, claiming no services and asking
+// for no transactions.
 func versionPayload(remote net.IP, port uint16) []byte {
     var b = new(bytes.Buffer)
     binary.Write(b, binary.LittleEndian, int32(protocolVersion))
@@ -102,9 +89,7 @@ func versionPayload(remote net.IP, port uint16) []byte {
     return b.Bytes()
 }
 
-// addrPayload builds a one-entry addr message: the count — again a varint whose
-// one-byte form is all a count of 1 needs — then the timestamp the address was
-// last seen (now) followed by the same 26-byte network address.
+// addrPayload builds an addr message with one entry, last seen now.
 func addrPayload(ip net.IP, port uint16) []byte {
     var b = new(bytes.Buffer)
     b.WriteByte(1)
@@ -128,10 +113,8 @@ func readMessage(conn net.Conn) (command string, payload []byte, err error) {
     return strings.TrimRight(string(header[4:16]), "\x00"), payload, nil
 }
 
-// announce completes the handshake with one peer and sends it the addr message.
-// The handshake is done once both sides' version and verack have been exchanged;
-// anything else the peer sends first (sendaddrv2, wtxidrelay, sendheaders …) is
-// read and ignored.
+// announce completes the handshake with one peer and sends it the addr
+// message. Other messages from the peer are ignored.
 func announce(peer string, ip net.IP, port uint16, advIP net.IP, advPort uint16) error {
     var conn, err = net.DialTimeout("tcp", peer, *timeout)
     if err != nil { return err }
@@ -154,16 +137,11 @@ func announce(peer string, ip net.IP, port uint16, advIP net.IP, advPort uint16)
     return nil
 }
 
-// neverConnected is the LastSuccess/LastAttempt btcd writes for an address it has
-// never reached: Go's zero time in Unix seconds.
+// neverConnected is the LastSuccess of an address that was never reached.
 const neverConnected = -62135596800
 
-// ipv4Peers reads btcd's peers.json and returns the IPv4 peer addresses in it.
-// The file also holds IPv6 and .onion entries, which this tool skips: reaching
-// those needs a working IPv6 route or a Tor proxy respectively. With liveOnly it
-// further keeps only addresses btcd has actually connected to — most of the file
-// is unverified gossip that btcd itself has never dialled, so a full run spends
-// most of its time waiting for dead hosts to time out.
+// ipv4Peers returns the IPv4 peers in a peers.json, with liveOnly only those
+// that have answered before.
 func ipv4Peers(path string, liveOnly bool) ([]string, error) {
     var data, err = os.ReadFile(path)
     if err != nil { return nil, err }
@@ -184,15 +162,8 @@ func ipv4Peers(path string, liveOnly bool) ([]string, error) {
     return peers, nil
 }
 
-// corePeers reads Bitcoin Core's peers.dat and returns the IPv4 peer addresses in
-// it. peers.dat is a flat binary file: a 32-byte addrman key, followed by the
-// counts of new and tried entries (uint32 LE), then each entry as a 34-byte
-// record — version (int32), time (uint32), services (uint64), the 16-byte
-// IPv4-mapped IPv6 address, and the port in network byte order. Tried entries
-// may carry extra bookkeeping after the address, but those bytes are never
-// needed to extract the IP:port.
-//
-// key (32) + nNew (4) + nTried (4)
+// corePeers returns the IPv4 peers in Bitcoin Core's peers.dat: a 32-byte key,
+// the counts of new and tried entries, and then a 34-byte record per entry.
 func corePeers(path string) ([]string, error) {
     var data, err = os.ReadFile(path)
     if err != nil {

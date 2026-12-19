@@ -3,10 +3,7 @@ package lru
 import "testing"
 import "time"
 
-// The oldest entry goes when capacity is exceeded, and reading one makes it the
-// newest — that is the whole contract callers rely on.
-//
-// a is now the newest, so b is what the third insert evicts
+// The least recently used entry goes when capacity is exceeded.
 func TestEvictsLeastRecentlyUsed(t *testing.T) {
     var c = New[string, int](2)
     c.Put("a", 1)
@@ -25,8 +22,7 @@ func TestEvictsLeastRecentlyUsed(t *testing.T) {
     }
 }
 
-// Re-putting a key must replace its value rather than add a second entry, or a
-// hot key would evict everything else.
+// Putting a key again replaces its value.
 func TestPutReplacesValue(t *testing.T) {
     var c = New[string, int](2)
     c.Put("a", 1)
@@ -40,11 +36,7 @@ func TestPutReplacesValue(t *testing.T) {
     }
 }
 
-// Clear must empty the list as well as the map. Clearing only the map is not
-// observable through Get — the stale entries are unreachable and drain away as
-// later inserts evict them — so the list is asserted directly: until it drains,
-// it holds every cleared value alive, which for the Mini App is a rendered page
-// of HTML per cleared entry.
+// Clear empties the list as well as the map.
 func TestClearEmptiesCache(t *testing.T) {
     var c = New[string, int](2)
     c.Put("a", 1)
@@ -87,8 +79,7 @@ func TestPutTTLExpires(t *testing.T) {
     }
 }
 
-// An expired entry is dropped when it is read, not merely hidden — otherwise a
-// cache of expired entries would hold its values alive and evict live ones.
+// An expired entry is dropped when it is read.
 func TestExpiredEntryIsDropped(t *testing.T) {
     var c = New[string, int](2)
     c.PutTTL("a", 1, 10*time.Millisecond)
@@ -100,8 +91,7 @@ func TestExpiredEntryIsDropped(t *testing.T) {
     }
 }
 
-// Re-putting a key resets its expiry, so a refreshed entry gets a full life
-// rather than inheriting the old deadline.
+// Putting a key again resets its expiry.
 func TestPutTTLResetsExpiry(t *testing.T) {
     var c = New[string, int](2)
     c.PutTTL("a", 1, 20*time.Millisecond)
@@ -113,7 +103,7 @@ func TestPutTTLResetsExpiry(t *testing.T) {
     }
 }
 
-// Replacing a TTL entry with a plain Put makes it permanent again.
+// A plain Put makes an expiring entry permanent.
 func TestPutClearsExpiry(t *testing.T) {
     var c = New[string, int](2)
     c.PutTTL("a", 1, 10*time.Millisecond)
@@ -124,8 +114,7 @@ func TestPutClearsExpiry(t *testing.T) {
     }
 }
 
-// Delete removes one entry and leaves the rest — the app clears one stale card
-// without flushing the others.
+// Delete removes one entry and leaves the rest.
 func TestDeleteRemovesOneEntry(t *testing.T) {
     var c = New[string, int](3)
     c.Put("a", 1)

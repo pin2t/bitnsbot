@@ -12,12 +12,8 @@ import "github.com/go-zeromq/zmq4"
 import "bitnsbot/blocks"
 import "bitnsbot/signals"
 
-// Real transactions captured from a Bitcoin Core regtest node, with the inputs
-// and output scripts Core itself reported for them — a segwit spend, a
-// three-output send, and a coinbase (whose input is the null outpoint and whose
-// second output is an OP_RETURN witness commitment). Parsing has to agree with
-// the node exactly, because a mismatch here means silently missing or inventing
-// watch notifications.
+// Raw transactions parse to the inputs and output scripts Core reports for
+// them.
 func TestParseTx(t *testing.T) {
     var cases = []struct {
         name    string
@@ -58,13 +54,7 @@ func TestParseTx(t *testing.T) {
     }
 }
 
-// Truncated or malformed input must be rejected rather than panic — these bytes
-// come straight off the wire. Note the contract this pins: parseTx stops at the
-// end of the last output and never reads the witness or locktime, so truncating
-// *those* trailing bytes is legitimately not an error. Only cuts landing inside
-// the version, inputs or outputs are.
-//
-// version 4 + marker/flag 2 + one 41-byte input + count 1 + two 31-byte outputs
+// A transaction cut inside its version, inputs or outputs is refused.
 func TestParseTxRejectsGarbage(t *testing.T) {
     var full, err = hex.DecodeString("020000000001011f9abe49ce4af64ac634ee3b151a2f2ac86533d7b8d007d2b8101867b4d647bd0000000000fdffffff02bcd6e40000000000160014f31640a577726488ea712f4b570e758bbe0cea508096980000000000160014e1b17a7a9c2d40669fc4f43b21fabd8dd8ba13d802473044022033ee7f6288732a9505c2782fdacdbb20288cfbf2ccc63e26f95fd5fa2640445c02202e1e1cf91fafbb36a8b82d675b1bf90b7780b79b74dc2744884a75b40d0b191d012102be5d9890238a0cdbfdd3f421df030908f78b09b93f911f6c20d01058ecc478c167000000")
     if err != nil { t.Fatalf("bad fixture: %v", err) }
@@ -84,10 +74,8 @@ func TestParseTxRejectsGarbage(t *testing.T) {
     }
 }
 
-// publishBlocks listens on endpoint as Core's publisher would and sends a
-// hashblock every few milliseconds until stop — a subscriber that has just
-// dialled misses whatever went out before its subscription arrived, so one
-// message would race it.
+// publishBlocks sends a hashblock on endpoint every few milliseconds until
+// stop.
 func publishBlocks(t *testing.T, endpoint string, stop chan struct{}) chan struct{} {
     var pub = zmq4.NewPub(context.Background())
     if err := pub.Listen(endpoint); err != nil { t.Fatalf("listen %s: %v", endpoint, err) }
@@ -117,9 +105,7 @@ func awaitBlock(t *testing.T, blocks <-chan struct{}, what string) {
     }
 }
 
-// When Core goes away the read fails, and the loop dials the publisher again
-// and goes on reading: a block published by the node that came back still
-// reaches the bot.
+// The read loop reconnects after the publisher restarts.
 func TestZMQReconnects(t *testing.T) {
     var saved = zmqRetry
     zmqRetry = 20 * time.Millisecond
@@ -146,10 +132,8 @@ func TestZMQReconnects(t *testing.T) {
     awaitBlock(t, blocks, "after the publisher restarted")
 }
 
-// A block Core disconnects arrives as a sequence message, the hash then `D`,
-// and rolls the block cache back past it; a connected block's `C` removes
-// nothing. The publisher repeats both, since a subscriber that has just dialled
-// misses whatever went out before its subscription arrived.
+// A disconnected block rolls the block cache back, and a connected one does
+// not.
 func TestZMQDisconnectRollsBack(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "zmq.db")); err != nil { t.Fatal(err) }
     defer closeDB()

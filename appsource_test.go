@@ -14,13 +14,7 @@ import "bitnsbot/rates"
 import "bitnsbot/txwatches"
 import "bitnsbot/watches"
 
-// The Mini App's Watches tab is the only per-user thing the app serves, and this
-// is the line that scopes it. The Mini App's own tests run against a fake app.Source,
-// so without this one nothing would catch the filter being dropped.
-//
-// the short form is what the row shows, the full id is what its link carries
-//
-// a chat watching nothing gets an empty list, not everyone else's
+// The Mini App's Watches tab lists only the asking chat's watches.
 func TestAppWatchesAreScopedToTheChat(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -58,21 +52,8 @@ func TestAppWatchesAreScopedToTheChat(t *testing.T) {
     }
 }
 
-// The Mini App's block, transaction, address and miner sections are the bot's
-// own lines, and the reader's language reaches them as an argument rather than
-// through a chat — a page opened from the webview has no chat behind it. Only
-// main can catch a regression here: the Mini App's own tests run against a fake
-// app.Source, which has no words of its own to translate.
-//
-// the values are translated too, not only the labels: a size carries its
-// unit and an unknown fee distribution says so in words
-//
-// the list of blocks: main owns the "Unknown" placeholder and the row's
-// transaction count, so neither reaches the page through the template
-//
-// the miner page
-//
-// the market card's periods, which main names rather than the page
+// The Mini App's sections come back in the reader's language: labels, values,
+// units and market periods.
 func TestAppSectionsAreTranslated(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -145,11 +126,7 @@ func TestAppSectionsAreTranslated(t *testing.T) {
     }
 }
 
-
-// The block page's hash is tappable, and it is the whole row — the value is one
-// id, so there is nothing plain to keep around it.
-//
-// and a row that mentions no id is left whole
+// The block page's hash is one link.
 func TestBlockHashIsLinked(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -177,8 +154,7 @@ func TestBlockHashIsLinked(t *testing.T) {
     }
 }
 
-// The block page's miner is tappable too, opening the miner page — which
-// /search cannot classify, so the part carries the URL outright rather than an id.
+// The block page's miner links to the miner page.
 func TestBlockMinerIsLinked(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -207,7 +183,7 @@ func TestBlockMinerIsLinked(t *testing.T) {
     }
 }
 
-// An unattributed block's miner is not a pool, so it must not become a link.
+// An unattributed block's miner is not a link.
 func TestBlockMinerUnknownNotLinked(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -227,10 +203,7 @@ func TestBlockMinerUnknownNotLinked(t *testing.T) {
     }
 }
 
-// splitLinks is what keeps a line readable while making the ids in it tappable:
-// the text between them survives, in order, and a line with none is left alone.
-//
-// two ids in one line come out in reading order, with the separator between
+// splitLinks cuts a line into its ids and the text between them, in order.
 func TestSplitLinks(t *testing.T) {
     var links = []linked{{"#963268", "963268"}, {"1A1zP1...DivfNa", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"}}
     var got = splitLinks("412 (block #963268)", links)
@@ -253,17 +226,8 @@ func TestSplitLinks(t *testing.T) {
     }
 }
 
-
-// The transaction page through the real builders: the block it confirmed in is
-// tappable in the rows, and the addresses on either side are tappable in the
-// input/output flow drawn under them.
-//
-// only the block hash has a header; a txid must not look like a block
-//
-// the block hash is in the bot's button list but is nowhere in the text, so
-// it must not turn up as a link with nothing to attach to
-//
-// and each cut-up row still reads exactly as the bot's line does
+// The transaction page links its block and the addresses on both sides, and
+// its rows still read as the bot's lines.
 func TestTxInfoLinksBlockAndAddresses(t *testing.T) {
     var txid = "f21b47a9143a23e80cc59e81588d21558b394005580b285961957cb3bed5b3e0"
     var blockHash = "0000000000000000000209d0dbbd5a37b0e0e0a2f8a1ba36d6f4f0e9c0b1a2f3"
@@ -337,12 +301,7 @@ func TestTxInfoLinksBlockAndAddresses(t *testing.T) {
     }
 }
 
-
-// The same bug from main's side: TxInfo hands back a block for an id the node
-// has a header for, and that page has to say it is a block — the app has no
-// other way to know, and would otherwise offer to watch it as a transaction.
-//
-// and the block endpoint says the same thing about the same page
+// A block hash asked for as a transaction comes back as a block page.
 func TestTxInfoOnABlockHashIsABlockPage(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil { t.Fatal(err) }
     defer closeDB()
@@ -371,12 +330,7 @@ func TestTxInfoOnABlockHashIsABlockPage(t *testing.T) {
     }
 }
 
-// seedAddrList gives each address the figure the named list ranks it by, merging
-// into the row the other two lists read. There is nothing to build afterwards:
-// the ranking is an `order by` served by the index on that column.
-//
-// the abandoned ranking is of coins that have not moved, so an address
-// has to hold some to be in it at all
+// seedAddrList gives each address the figure the named list ranks it by.
 func seedAddrList(t *testing.T, kind string, rows map[string]int64) {
     t.Helper()
     for addr, n := range rows {
@@ -395,16 +349,7 @@ func seedAddrList(t *testing.T, kind string, rows map[string]int64) {
     }
 }
 
-// The three lists are ranked by their value, which the bucket is not ordered by
-// — it is keyed by address. This is the line that does the ranking, and it is
-// only reachable from main: the Mini App's own tests page a list that is already
-// in order.
-//
-// deliberately in an order the bucket's own key order would not produce
-//
-// ascending: the oldest last transaction is the most abandoned
-//
-// a balance under a whole coin keeps its satoshi rather than rounding away
+// Each list is ranked by its own value.
 func TestAppAddressListsAreRanked(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -448,15 +393,7 @@ func TestAppAddressListsAreRanked(t *testing.T) {
     }
 }
 
-// Paging is by offset, which is exact because these lists never grow at the
-// head: the batches must partition the ranking with no row repeated or skipped.
-//
-// strictly descending, so nothing was repeated or skipped across batches
-//
-
-// The newest blocks the scan has read are still in recaddrstat, and a ranking
-// counts them: a staged payment can lift an address above a folded one, and one
-// they emptied drops out of the lists that need a balance.
+// The rankings include the blocks still staged in recaddrstat.
 func TestAppAddressListsCountStagedBlocks(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -477,7 +414,8 @@ func TestAppAddressListsCountStagedBlocks(t *testing.T) {
     for _, r := range got.Rows { ids = append(ids, r.Id) }
     if strings.Join(ids, ",") != "bbb,aaa,ddd" { t.Errorf("rich ranks %v, want bbb (700), aaa (500), ddd (350)", ids) }
 }
-// and a restored list reaches the row Back returns to, in one batch
+// Paging by offset repeats and skips no row, and a restored list reaches the
+// row Back returns to.
 func TestAppAddressListPages(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -525,13 +463,7 @@ func TestAppAddressListPages(t *testing.T) {
     }
 }
 
-// Values collide heavily on real data — 120 119 active addresses hold 14 269
-// distinct counts — so a ranking has to show every address that shares a value,
-// in an order that does not change between batches. The `, addr` on the end of
-// the ORDER BY is what makes the tie deterministic; without it, paging could
-// repeat or skip a row inside a group.
-//
-// and paging through the same ranking a row at a time visits each once
+// Every address that shares a value is listed exactly once.
 func TestAppAddressListRanksCollidingValues(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -568,9 +500,7 @@ func TestAppAddressListRanksCollidingValues(t *testing.T) {
     }
 }
 
-// An absent bucket is a bot whose lists were never imported, and an unknown kind
-// can only come from an edited URL. Neither is an error, and neither may serve
-// another list's rows.
+// An empty table or an unknown kind gives an empty list.
 func TestAppAddressListMissing(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -588,11 +518,7 @@ func TestAppAddressListMissing(t *testing.T) {
     }
 }
 
-// A restore renders every row into one response, where a scroll delivers them a
-// batch at a time — so however deep the reader had scrolled, Back is bounded
-// separately. Without this an edited down= is a request for a megabyte of rows.
-//
-// and it still continues from where it stopped rather than claiming the end
+// A restored list is bounded, and says there is more below it.
 func TestAppAddressListBoundsARestore(t *testing.T) {
     if err := openTestDB(filepath.Join(t.TempDir(), "watches.db")); err != nil {
         t.Fatalf("open db: %v", err)
@@ -612,9 +538,8 @@ func TestAppAddressListBoundsARestore(t *testing.T) {
     }
 }
 
-// A card on the address page lists at most cardAddrs addresses a side and then
-// "...", so a transaction with hundreds of either still fits the screen; a side
-// of exactly cardAddrs is shown whole, with nothing cut to mark.
+// A transaction card lists at most cardAddrs addresses a side, followed by
+// "..." when there are more.
 func TestTxViewCutsLongSides(t *testing.T) {
     var tx = &core.Transaction{Txid: strings.Repeat("ab", 32)}
     for i := 0; i < cardAddrs+5; i++ {

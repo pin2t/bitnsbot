@@ -19,8 +19,7 @@ import "time"
 import "bitnsbot/app"
 import "bitnsbot/servers"
 
-// signInitData produces the payload Telegram would hand the webview, so the
-// tests exercise the real signature rather than a stub.
+// signInitData builds a payload signed as Telegram does.
 func signInitData(token string, fields map[string]string) string {
     var keys = make([]string, 0, len(fields))
     for k := range fields { keys = append(keys, k) }
@@ -46,7 +45,7 @@ func freshInitData(token string) string {
     })
 }
 
-// fakeSource stands in for main's caches. It is handed to startApp as the app.Source.
+// fakeSource is an app.Source with fixed data.
 type fakeSource struct {
     f app.Fees
     n app.Network
@@ -56,12 +55,11 @@ type fakeSource struct {
     t map[string]app.Info
     a map[string]app.Info
     w map[int64]app.Watches
-    // al is one ranked list per kind, already in the order Source.Addresses would return
-    // it, so the fake only has to page.
+    // al is one ranked list per kind, already in order.
     al map[string][]app.Addr
-    // at is one address's transaction views, newest first, for the same reason.
+    // at is each address's transactions, newest first.
     at map[string][]app.Tx
-    // mp is the mempool page by the after it answers: -1 for the whole page.
+    // mp is the mempool page by the after it answers, -1 for the whole page.
     mp map[int64]app.Mempool
 }
 
@@ -95,16 +93,13 @@ func (s fakeSource) MinerInfo(lang, name string) app.Info {
     }}
 }
 
-// MinerChart has a chart for AntPool alone, the one pool MinerInfo knows; any
-// other name gets one with nothing in it, which is a table that has not reached
-// the period yet.
+// MinerChart has a chart for AntPool alone.
 func (s fakeSource) MinerChart(lang, name, data, period string) app.Chart {
     if name != "AntPool" { return app.Chart{Name: name, Data: data, Period: period} }
     return liveChart(name, data, period)
 }
 
-// watched is the fake's per-chat watch set, so the tests can prove the button
-// reflects the caller and not whoever asked first.
+// watched is the fake's watches per chat.
 var watched = map[int64]map[string]bool{}
 
 func (s fakeSource) Watching(chat int64, kind, id string) bool { return watched[chat][id] }
@@ -119,8 +114,7 @@ func (s fakeSource) SetWatch(chat int64, kind, id string, on bool) (bool, error)
     return on, nil
 }
 
-// aliases is what SetAlias recorded, so a test can prove the alias reached the
-// Source method and under which id.
+// aliases is what SetAlias recorded.
 var aliases = map[int64]map[string]string{}
 
 func (s fakeSource) SetAlias(chat int64, kind, id, alias string) (bool, error) {
@@ -134,7 +128,7 @@ func (s fakeSource) Watches(chat int64) app.Watches {
     return app.Watches{OK: true}
 }
 
-// two users with different lists, so a leak between them is visible
+// liveWatches is two users with different watch lists.
 func liveWatches() map[int64]app.Watches {
     return map[int64]app.Watches{
         42: {OK: true,
@@ -165,9 +159,8 @@ func (s fakeSource) AddrTxs(lang, addr string, from int) app.Txs {
     return out
 }
 
-// liveTx and liveAddr mirror what main builds from txPairs and addrPairs.
-// liveTxid is a settled transaction, so its page carries Confirmed and no
-// watch button; livePendingTxid is the mempool case that keeps the button.
+// liveTx and liveAddr are the transaction and address pages. liveTxid is
+// confirmed and livePendingTxid is not.
 func liveTx() map[string]app.Info {
     return map[string]app.Info{
         liveTxid: {OK: true, Confirmed: true, Title: "32e43e...870b16", InCount: 1, OutCount: 2,
@@ -207,10 +200,7 @@ const liveTxid = "32e43e6f2b1c4d5a8f9e0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b870b
 const livePendingTxid = "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
 const liveAddress = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
 
-// liveAddrTxs is one address's transaction views the way main builds them:
-// newest first, each with its time, the signed net amount for the address and
-// the two clickable sides. Seven views make two pages of the fake's batch of
-// five, so the sentinel's paging contract is what a test drives.
+// liveAddrTxs is one address's seven transactions, newest first.
 func liveAddrTxs() map[string][]app.Tx {
     var out []app.Tx
     for i := 0; i < 7; i++ {
@@ -238,8 +228,7 @@ func liveAddrTxs() map[string][]app.Tx {
 }
 
 
-// liveBlockInfo mirrors what main builds from blockPairs: capitalised fields,
-// with "Fees" and "Tx sizes" as headings whose value is empty.
+// liveBlockInfo is the block page, with "Fees" and "Tx sizes" as headings.
 func liveBlockInfo() map[int64]app.Info {
     return map[int64]app.Info{963268: {OK: true, Title: "Block 963 268", Rows: []app.Field{
         {Label: "Hash", Value: "0000ab...9f21cd"},
@@ -261,18 +250,13 @@ func liveBlockInfo() map[int64]app.Info {
     }}}
 }
 
-// fakeBatch and fakeMaxRows are what main's blocksPerPage and blocksMaxRows are
-// to the real list: one batch, and the depth a restored list stops at.
+// fakeBatch and fakeMaxRows are the size of a batch and of the deepest
+// restored list.
 const fakeBatch = 12
 const fakeMaxRows = 24
 
-// Two batches of blocks, newest first — the order the bucket's cursor hands them
-// to main, so the fixture is a chain rather than a canned page.
-//
-// the last row of each batch is unattributed, so every batch carries
-// both the linked and the plain form of the miner field
-//
-// a pool name with a space, so the link's URL encoding is exercised
+// liveBlocks is two batches of blocks, newest first, each ending with an
+// unattributed one.
 func liveBlocks() []app.Block {
     var all []app.Block
     for i := 0; i < 24; i++ {
@@ -286,9 +270,7 @@ func liveBlocks() []app.Block {
     return all
 }
 
-// window answers a Range out of that chain exactly as main's cursor walk does,
-// so what the tests drive is the paging contract itself and not a fixture that
-// happens to agree with it.
+// window answers a Range out of the blocks as main does.
 func window(all []app.Block, rng app.Range) app.Blocks {
     var out = app.Blocks{Top: rng.After}
     var limit = fakeBatch
@@ -314,13 +296,11 @@ func window(all []app.Block, rng app.Range) app.Blocks {
     return out
 }
 
-// fakeAddrFirst / fakeAddrPage mirror main's batch sizes, small enough that a
-// test can count rows by hand.
+// fakeAddrFirst and fakeAddrPage are the address lists' batch sizes.
 const fakeAddrFirst = 15
 const fakeAddrPage = 10
 
-// addrWindow pages a ranked list the way main's Addresses does: a larger first
-// batch, and a restored list at least as deep as the row Back returns to.
+// addrWindow answers an AddrRange out of a ranked list as main does.
 func addrWindow(all []app.Addr, rng app.AddrRange) app.Addrs {
     var out = app.Addrs{Kind: rng.Kind}
     var want = fakeAddrPage
@@ -335,8 +315,7 @@ func addrWindow(all []app.Addr, rng app.AddrRange) app.Addrs {
     return out
 }
 
-// liveAddrs builds the three lists the Addresses tab pages through, each row
-// carrying its own offset the way main sets it.
+// liveAddrs is the three ranked address lists.
 func liveAddrs() map[string][]app.Addr {
     var out = map[string][]app.Addr{}
     for _, kind := range []string{"active", "rich", "abandoned"} {
@@ -369,11 +348,8 @@ func liveNetwork() app.Network {
         Blocks: "963 166", Size: "869 GB", Nodes: "31 751", Txs: "1.4 B", Addresses: "1.5 B"}
 }
 
-// handler returns the routes startApp serves, for a test to drive with a
-// recorder rather than over a socket; the event streams end at t.Cleanup.
-//
-// The rendered-card caches are package state shared across tests, so each
-// test starts from empty rather than seeing the previous one's fixture.
+// handler returns the app's routes with empty caches. Its event streams end
+// with the test.
 func handler(t *testing.T, token string, src app.Source) http.Handler {
     invalidateAll()
     watched = map[int64]map[string]bool{}
@@ -383,8 +359,7 @@ func handler(t *testing.T, token string, src app.Source) http.Handler {
     return appRoutes(token, src, closing)
 }
 
-// failingSource stands in for a store that cannot save, so the button's error
-// path has something to render.
+// failingSource is a source that cannot save a watch.
 type failingSource struct{ fakeSource }
 
 func (failingSource) SetWatch(chat int64, kind, id string, on bool) (bool, error) {
@@ -432,11 +407,7 @@ func TestServesPage(t *testing.T) {
     }
 }
 
-// The card must arrive already rendered: the page carries the fees, rather than
-// shipping a placeholder and fetching them in a second round trip.
-//
-// scoped to the fees card: the Watches panel legitimately ships a
-// placeholder, since its content is per-user and cannot be in a shared page
+// The page carries the rendered fees card.
 func TestPageRendersFeesInline(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     for _, want := range []string{"<h2>Network fees</h2>", ">Fastest<", ">~ 1 hour<", ">2+ hours<",
@@ -451,7 +422,7 @@ func TestPageRendersFeesInline(t *testing.T) {
     }
 }
 
-// A cold cache is reported in the page itself, not left blank until a fetch.
+// With no fees yet the page says so.
 func TestPageRendersColdCacheInline(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: app.Fees{OK: false}}.options()), "/", "").Body.String()
     if !strings.Contains(body, "fees unavailable") {
@@ -462,8 +433,8 @@ func TestPageRendersColdCacheInline(t *testing.T) {
     }
 }
 
-// The network card carries the four fields, rendered into the page rather than
-// fetched, and sits between the fees card and the search field.
+// The page carries the rendered Blockchain card, between the fees card and the
+// search field.
 func TestPageRendersNetworkInline(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork()}.options()), "/", "").Body.String()
     for _, want := range []string{"<h2>Blockchain</h2>", ">Coins<", ">Blocks<", ">Size<",
@@ -482,11 +453,7 @@ func TestPageRendersNetworkInline(t *testing.T) {
     }
 }
 
-// html/template executes actions wherever they appear — including inside a CSS
-// comment. A stray {{...}} referencing a field that does not exist fails the
-// render mid-page, and because the writer has already emitted everything above
-// it, the response is a silently truncated page rather than an error. Assert the
-// page is whole.
+// The page is rendered to its end.
 func TestPageRendersToCompletion(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork()}.options()), "/", "").Body.String()
     if !strings.HasSuffix(strings.TrimSpace(body), "</html>") {
@@ -500,7 +467,7 @@ func TestPageRendersToCompletion(t *testing.T) {
     }
 }
 
-// A cold cache says so rather than rendering an empty card or zeroed counts.
+// With no chain figures yet the card says so.
 func TestNetworkColdCache(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, "network stats unavailable") {
@@ -511,7 +478,7 @@ func TestNetworkColdCache(t *testing.T) {
     }
 }
 
-// /network is data, so it needs a signature like /fees does.
+// /network needs a signature.
 func TestNetworkNeedsInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{n: liveNetwork()}.options())
     if w := get(h, "/network", ""); w.Code != 401 {
@@ -523,8 +490,8 @@ func TestNetworkNeedsInitData(t *testing.T) {
     }
 }
 
-// The Market card carries the price and one column per period, rendered into
-// the page, and sits between the Blockchain card and the search field.
+// The page carries the rendered Market card, between the Blockchain card and
+// the search field.
 func TestPageRendersMarketInline(t *testing.T) {
     var src = fakeSource{f: liveFees(), n: liveNetwork(), m: liveMarket()}
     var body = html.UnescapeString(get(handler(t, "TESTTOKEN", src.options()), "/", "").Body.String())
@@ -547,7 +514,7 @@ func TestPageRendersMarketInline(t *testing.T) {
     }
 }
 
-// A rise is green and a fall is red; a period with no baseline is neither.
+// A rise is green, a fall is red, and a missing figure is neither.
 func TestMarketColoursDirection(t *testing.T) {
     var src = fakeSource{m: app.Market{OK: true, Price: "$1.00", Changes: []app.Change{
         {Label: "1 d", Pct: "+2.5%", Up: true},
@@ -562,7 +529,7 @@ func TestMarketColoursDirection(t *testing.T) {
     }
 }
 
-// The card updates on its own event, with the same slow poll as a fallback.
+// The Market card refreshes on its event and on a timer.
 func TestMarketRefreshesOnSSE(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{m: liveMarket()}.options()), "/", "").Body.String()
     if !strings.Contains(body, `hx-trigger="sse:market, every 10m"`) {
@@ -578,7 +545,7 @@ func TestMarketRefreshesOnSSE(t *testing.T) {
     }
 }
 
-// A cold rate history says so rather than rendering an empty card.
+// With no rates yet the card says so.
 func TestMarketColdCache(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, "market data unavailable") {
@@ -586,10 +553,7 @@ func TestMarketColdCache(t *testing.T) {
     }
 }
 
-// The Blocks tab lists recent blocks newest first, each row carrying the four
-// fields, with the sentinel that loads the next batch below them.
-//
-// descending: the newest height must appear before the one below it
+// The Blocks tab lists blocks newest first, with the sentinel below them.
 func TestBlocksListRenders(t *testing.T) {
     var src = fakeSource{f: liveFees(), b: liveBlocks()}
     var body = get(handler(t, "TESTTOKEN", src.options()), "/", "").Body.String()
@@ -614,8 +578,7 @@ func TestBlocksListRenders(t *testing.T) {
     }
 }
 
-// Height and miner are the tappable fields, so both carry the link class — but
-// an unattributed miner is not a link, since there is no pool to open.
+// A row's height and miner are links, except for an unattributed miner.
 func TestBlockRowLinks(t *testing.T) {
     var src = fakeSource{f: liveFees(), b: liveBlocks()}
     var body = get(handler(t, "TESTTOKEN", src.options()), "/", "").Body.String()
@@ -633,13 +596,7 @@ func TestBlockRowLinks(t *testing.T) {
     }
 }
 
-// Scrolling to the sentinel below the rows appends the next batch, which
-// continues below the lowest height on screen — a height, not a page number, so
-// a block mined mid-scroll cannot shift the boundary and repeat a row.
-//
-// a fragment, not a container: it is swapped in where the sentinel was
-//
-// the fixture ends there, so nothing more is offered
+// The sentinel below the rows appends the next batch, until there is none.
 func TestBlocksInfiniteScroll(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -665,8 +622,7 @@ func TestBlocksInfiniteScroll(t *testing.T) {
     }
 }
 
-// The heights come from a URL a user can edit, so nonsense must land on the
-// newest blocks or be refused rather than erroring or panicking.
+// An invalid height gives the newest blocks or is refused.
 func TestBlocksBadHeightsAreSafe(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -684,13 +640,7 @@ func TestBlocksBadHeightsAreSafe(t *testing.T) {
     }
 }
 
-// A new block is prepended above the rows already on screen rather than
-// re-rendering the list, which is what keeps a reader who has scrolled where
-// they are. The sentinel replaces itself, so it comes back with the new height.
-//
-// a reader whose list topped out two blocks ago gets exactly those two
-//
-// the sentinel comes first, or the next block would land below these two
+// New blocks are prepended under a sentinel with the new height.
 func TestNewBlocksPrepend(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -720,8 +670,7 @@ func TestNewBlocksPrepend(t *testing.T) {
     }
 }
 
-// Nothing new is a legitimate answer — the sentinel just goes back to waiting on
-// the same height.
+// With no new blocks the sentinel keeps its height.
 func TestNewBlocksWithNothingNew(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var got = get(h, "/newblocks?after=963268", freshInitData("TESTTOKEN")).Body.String()
@@ -733,8 +682,7 @@ func TestNewBlocksWithNothingNew(t *testing.T) {
     }
 }
 
-// More new blocks than one batch holds would leave a gap between them and the
-// rows on screen, so the whole list is replaced instead.
+// More new blocks than a batch replace the whole list.
 func TestNewBlocksOverflowReplacesTheList(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var w = get(h, "/newblocks?after=963250", freshInitData("TESTTOKEN"))
@@ -750,7 +698,7 @@ func TestNewBlocksOverflowReplacesTheList(t *testing.T) {
     }
 }
 
-// /blocks is data, so it needs a signature like the cards do.
+// /blocks needs a signature.
 func TestBlocksNeedsInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     for _, p := range []string{"/blocks", "/moreblocks?before=963257", "/newblocks?after=963268"} {
@@ -760,8 +708,7 @@ func TestBlocksNeedsInitData(t *testing.T) {
     }
 }
 
-// An empty cache says so — and keeps watching, since there is no row for the
-// sentinel to sit above until the first block is cached.
+// An empty list says so and keeps refreshing.
 func TestBlocksEmptyCache(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, "no blocks cached yet") {
@@ -773,8 +720,7 @@ func TestBlocksEmptyCache(t *testing.T) {
     }
 }
 
-// The template block the page renders and the one the refresh returns must be
-// the same block, or the card would change shape when it updates.
+// The page and the refresh endpoint render the same card.
 func TestInlineAndRefreshMatch(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork(), m: liveMarket()}.options())
     var page = get(h, "/", "").Body.String()
@@ -786,17 +732,8 @@ func TestInlineAndRefreshMatch(t *testing.T) {
     }
 }
 
-// The fees card must let HTMX own its trigger. Firing a custom event from an
-// inline script races HTMX's own DOMContentLoaded processing: the event is
-// dispatched before HTMX has registered a listener for it, so it is lost and the
-// card sits on "loading…" forever. Verified in a browser — with the custom-event
-// version, zero requests were made; with hx-trigger="load", the request fires.
-//
-// The error handlers matter for the same symptom: HTMX does not swap a failed
-// response, so without them any failure also leaves "loading…" on screen.
-//
-// The fallback exists because a proxy that buffers the stream would
-// otherwise leave the cards frozen with no sign anything is wrong.
+// The fees card loads through HTMX's own triggers, with a timer as a fallback
+// and failures shown.
 func TestFeesTriggerIsNotRacy(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{}.options()), "/", "").Body.String()
     if !strings.Contains(body, `hx-trigger="sse:fees, every 10m"`) {
@@ -821,8 +758,7 @@ func TestFeesTriggerIsNotRacy(t *testing.T) {
     }
 }
 
-// HTMX is served from the binary, not a CDN, so the page stays self-contained
-// apart from Telegram's own SDK.
+// HTMX is served from the binary.
 func TestServesHtmx(t *testing.T) {
     var w = get(handler(t, "TESTTOKEN", fakeSource{}.options()), "/htmx.min.js", "")
     if w.Code != 200 {
@@ -837,7 +773,7 @@ func TestRejectsOtherPaths(t *testing.T) {
     }
 }
 
-// The whole point of the validation: without a valid signature there is no data.
+// /fees needs a valid signature.
 func TestFeesNeedsInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options())
     var cases = []struct {
@@ -855,8 +791,7 @@ func TestFeesNeedsInitData(t *testing.T) {
     }
 }
 
-// A tampered field must fail even though the hash itself is well-formed —
-// otherwise the signature would be decoration.
+// A tampered field fails the signature.
 func TestFeesRejectsTamperedField(t *testing.T) {
     var v, _ = url.ParseQuery(freshInitData("TESTTOKEN"))
     v.Set("user", `{"id":999,"first_name":"Mallory"}`)
@@ -866,8 +801,7 @@ func TestFeesRejectsTamperedField(t *testing.T) {
     }
 }
 
-// A signature stays valid forever on its own, so auth_date is what stops a
-// payload lifted from a log or a shared link from working indefinitely.
+// An old signature is refused.
 func TestFeesRejectsStaleInitData(t *testing.T) {
     var old = signInitData("TESTTOKEN", map[string]string{
         "auth_date": strconv.FormatInt(time.Now().Add(-48*time.Hour).Unix(), 10),
@@ -882,8 +816,7 @@ func TestFeesRejectsStaleInitData(t *testing.T) {
     }
 }
 
-// With a valid signature the fragment is HTML for HTMX to swap in — not JSON —
-// carrying the same three tiers /fees prints.
+// /fees answers the three tiers as HTML.
 func TestFeesRendersHTML(t *testing.T) {
     var w = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/fees", freshInitData("TESTTOKEN"))
     if w.Code != 200 {
@@ -901,7 +834,7 @@ func TestFeesRendersHTML(t *testing.T) {
     }
 }
 
-// A cold cache says so rather than rendering zeros as if they were estimates.
+// With no fees yet /fees says so.
 func TestFeesColdCache(t *testing.T) {
     var w = get(handler(t, "TESTTOKEN", fakeSource{f: app.Fees{OK: false}}.options()), "/fees", freshInitData("TESTTOKEN"))
     if !strings.Contains(w.Body.String(), "fees unavailable") {
@@ -909,11 +842,7 @@ func TestFeesColdCache(t *testing.T) {
     }
 }
 
-// The stream carries event names only. That is what lets it sit outside
-// requireInitData — EventSource cannot set headers — so it must never leak a
-// figure that the authenticated endpoints are there to protect.
-//
-// let the handler subscribe before notifying
+// The event stream carries event names and no data.
 func TestEventStreamCarriesNoData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees(), n: liveNetwork()}.options())
     var r = httptest.NewRequest("GET", "/events", nil)
@@ -948,8 +877,7 @@ func TestEventStreamCarriesNoData(t *testing.T) {
     }
 }
 
-// A disconnected client must not be left in the subscriber set, or every page
-// load would leak a channel for the life of the process.
+// A disconnected client is unsubscribed.
 func TestEventStreamUnsubscribesOnDisconnect(t *testing.T) {
     var before = subscribes()
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
@@ -972,8 +900,7 @@ func TestEventStreamUnsubscribesOnDisconnect(t *testing.T) {
     }
 }
 
-// notify must not block when a client is not reading, or a background refresh
-// goroutine in main would stall behind a stuck page.
+// notify does not block on a client that is not reading.
 func TestNotifyDoesNotBlockOnSlowClient(t *testing.T) {
     var ch = subscribe()
     defer unsubscribe(ch)
@@ -989,9 +916,7 @@ func TestNotifyDoesNotBlockOnSlowClient(t *testing.T) {
     }
 }
 
-// A block height in the list links into the details page, swapping the whole
-// container so the Blocks tab stays selected — and carrying its own height,
-// which is the mark Back restores the list to.
+// A block height links to the details page, carrying itself for Back.
 func TestBlockHeightLinksToDetails(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo()}.options())
     var list = get(h, "/blocks", freshInitData("TESTTOKEN")).Body.String()
@@ -1003,18 +928,7 @@ func TestBlockHeightLinksToDetails(t *testing.T) {
     }
 }
 
-// The details page: the title, the Back button on the same row, and the same
-// lines the bot's /info prints for a block.
-//
-// html/template escapes "+" as &#43;, so "Reward + fees" needs unescaping
-//
-// Back sits on the title row and returns to the page the reader came from
-//
-// and scrolls the row the reader tapped back into view, since a list with no
-// pages has nothing else to return them to
-//
-// Back sits to the left of the title, which is centred between two equal
-// sides rather than filling the space the button leaves
+// The block page has a centred title, a Back button and the block's fields.
 func TestBlockDetailsRender(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo()}.options())
     var body = html.UnescapeString(get(h, "/block?height=963268&down=963257", freshInitData("TESTTOKEN")).Body.String())
@@ -1048,9 +962,7 @@ func TestBlockDetailsRender(t *testing.T) {
     }
 }
 
-// The block details page links its miner to the miner page, the same way the
-// block list does — the URL is carried whole because /search cannot classify a
-// pool name.
+// The block page links its miner to the miner page.
 func TestBlockDetailsLinkMiner(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var body = html.UnescapeString(get(h, "/block?height=963268", freshInitData("TESTTOKEN")).Body.String())
@@ -1059,8 +971,7 @@ func TestBlockDetailsLinkMiner(t *testing.T) {
     }
 }
 
-// A pair with no value is a heading for the lines under it, not a field with a
-// blank value — that is how blockPairs builds "Fees" and "Tx sizes".
+// A field with no value is rendered as a heading.
 func TestBlockDetailsMarksHeadings(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var body = get(h, "/block?height=963268", freshInitData("TESTTOKEN")).Body.String()
@@ -1075,8 +986,7 @@ func TestBlockDetailsMarksHeadings(t *testing.T) {
     }
 }
 
-// A height the node has no block for says so rather than rendering an empty
-// field list, and still titles itself with what was asked for.
+// An unknown height says nothing was found.
 func TestBlockDetailsNotFound(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var body = get(h, "/block?height=99999999", freshInitData("TESTTOKEN")).Body.String()
@@ -1091,7 +1001,7 @@ func TestBlockDetailsNotFound(t *testing.T) {
     }
 }
 
-// The height comes from a URL a user can edit.
+// An invalid height is refused.
 func TestBlockDetailsRejectsBadHeight(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     for _, q := range []string{"", "?height=", "?height=abc", "?height=-4"} {
@@ -1101,8 +1011,7 @@ func TestBlockDetailsRejectsBadHeight(t *testing.T) {
     }
 }
 
-// Searching a block height from Home opens its details, and HX-Trigger is what
-// moves the reader to the Blocks tab — the fragment lands in that panel.
+// Searching for a height opens the block on the Blocks tab.
 func TestSearchOpensBlock(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo()}.options())
     var w = get(h, "/search?q=963268", freshInitData("TESTTOKEN"))
@@ -1117,7 +1026,7 @@ func TestSearchOpensBlock(t *testing.T) {
     }
 }
 
-// Whitespace around a pasted height must not defeat the lookup.
+// Spaces around a query are ignored.
 func TestSearchTrimsQuery(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var w = get(h, "/search?q=%20963268%20", freshInitData("TESTTOKEN"))
@@ -1126,8 +1035,7 @@ func TestSearchTrimsQuery(t *testing.T) {
     }
 }
 
-// Only block heights are understood so far. Anything else answers 204, which
-// HTMX does not swap, so the page is left alone rather than being wiped.
+// An empty query answers 204.
 func TestSearchIgnoresEmptyQuery(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{d: liveBlockInfo()}.options())
     var w = get(h, "/search?q=", freshInitData("TESTTOKEN"))
@@ -1139,9 +1047,7 @@ func TestSearchIgnoresEmptyQuery(t *testing.T) {
     }
 }
 
-// The three kinds are told apart in the order info() uses: the 64-hex shape
-// first, because a string of 64 digits is also a valid height, then a height,
-// then an address as the catch-all.
+// A query is a 64-hex id, else a height, else an address.
 func TestSearchClassifiesQuery(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var cases = []struct{ q, want string }{
@@ -1162,18 +1068,8 @@ func TestSearchClassifiesQuery(t *testing.T) {
     }
 }
 
-// A transaction opens on the Blocks tab, titled with the short txid and with
-// Back to the block list.
-//
-// the confirmations line now carries a tappable block number, so it renders
-// in pieces — the text a reader sees is unchanged, the markup is not
-//
-// the input and output addresses are drawn under the fields as a two-sided
-// flow — inputs left, outputs right, an arrow between — like an address
-// page's transaction cards
-//
-// Back comes from a template *value*, so html/template escapes its "&" —
-// unlike the list's links, where the "&" is literal template text
+// The transaction page opens on the Blocks tab, with its fields and its inputs
+// and outputs side by side.
 func TestTxDetailsRender(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), t: liveTx()}.options())
     var body = get(h, "/tx?id="+liveTxid, freshInitData("TESTTOKEN")).Body.String()
@@ -1226,10 +1122,7 @@ func TestTxDetailsRender(t *testing.T) {
     }
 }
 
-// The flow rules must not be scoped to .txcard: the transaction details page
-// draws the same two-sided layout under its fields, where the card's header
-// classes never appear. A scoped rule would leave the flow as one plain run
-// of text.
+// The input and output layout is not limited to transaction cards.
 func TestTxFlowSharesCardLayout(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     for _, want := range []string{
@@ -1248,11 +1141,7 @@ func TestTxFlowSharesCardLayout(t *testing.T) {
     }
 }
 
-// An address opens on the Addresses tab, titled with the short address and with
-// Back to that tab's own content.
-//
-// the one search field names #blocklist as its target, so the response has
-// to correct it or an address page replaces the block list
+// The address page opens on the Addresses tab.
 func TestAddressDetailsRender(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var w = get(h, "/address?a="+liveAddress, freshInitData("TESTTOKEN"))
@@ -1284,12 +1173,8 @@ func TestAddressDetailsRender(t *testing.T) {
     }
 }
 
-// An address page lists its transactions below the fields, newest first: each
-// card carries the date, the tappable short txid and the signed net amount for
-// the address on its top row with the dollar value under it, the input
-// addresses on the left, the output addresses on the right, and an arrow
-// between them. Both sides are tappable, and the first batch arrives as part
-// of the page. The fields and the list share the page's one scroller.
+// The address page lists its transactions with their dates, amounts and both
+// sides linked.
 func TestAddressDetailsShowsTxViews(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr(), at: liveAddrTxs()}.options())
     var body = get(h, "/address?a="+liveAddress, freshInitData("TESTTOKEN")).Body.String()
@@ -1322,9 +1207,7 @@ func TestAddressDetailsShowsTxViews(t *testing.T) {
     }
 }
 
-// The fields and the transaction list sit inside the page's single scroller,
-// in that order, so a long list scrolls the whole page rather than its own
-// box.
+// The fields and the transactions share one scroller.
 func TestAddressPageScrollerHoldsFieldsAndTxs(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr(), at: liveAddrTxs()}.options())
     var body = get(h, "/address?a="+liveAddress, freshInitData("TESTTOKEN")).Body.String()
@@ -1339,9 +1222,8 @@ func TestAddressPageScrollerHoldsFieldsAndTxs(t *testing.T) {
     }
 }
 
-// The sentinel below the views appends the next batch as the reader reaches
-// it, and only a positive offset is a valid one — from=0 would append the
-// first batch underneath itself.
+// The sentinel below the transactions appends the next batch, and an offset of
+// zero is refused.
 func TestAddressTxViewsInfiniteScroll(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr(), at: liveAddrTxs()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1363,8 +1245,7 @@ func TestAddressTxViewsInfiniteScroll(t *testing.T) {
     }
 }
 
-// Transaction batches are per-address data, so they need a signature like the
-// rest of the data endpoints.
+// Transaction batches need a signature.
 func TestAddressTxViewsNeedInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{at: liveAddrTxs()}.options())
     if w := get(h, "/moreaddrtxs?a="+liveAddress+"&from=5", ""); w.Code != 401 {
@@ -1372,7 +1253,7 @@ func TestAddressTxViewsNeedInitData(t *testing.T) {
     }
 }
 
-// Back from an address restores the tab's own content in the same slot.
+// Back from an address restores the Addresses tab.
 func TestAddressesBackTarget(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var w = get(h, "/addresses", freshInitData("TESTTOKEN"))
@@ -1387,8 +1268,7 @@ func TestAddressesBackTarget(t *testing.T) {
     }
 }
 
-// Something that is not an address at all says so, rather than presenting an
-// empty history as fact.
+// Something that is not an address says so.
 func TestAddressDetailsRejectsNonAddress(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: map[string]app.Info{
         "nonsense": {Title: "nonsense", Rows: []app.Field{{Label: "this does not look like a Bitcoin address"}}}}}.options())
@@ -1401,7 +1281,7 @@ func TestAddressDetailsRejectsNonAddress(t *testing.T) {
     }
 }
 
-// Both new ids come from URLs a user can edit.
+// Invalid ids are refused.
 func TestDetailsRejectBadIds(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     for _, p := range []string{"/tx", "/tx?id=", "/tx?id=abc", "/tx?id=" + strings.Repeat("z", 64), "/address", "/address?a="} {
@@ -1411,7 +1291,7 @@ func TestDetailsRejectBadIds(t *testing.T) {
     }
 }
 
-// Both are data endpoints, so both need a signature.
+// The block page and the search need a signature.
 func TestBlockAndSearchNeedInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo()}.options())
     for _, p := range []string{"/block?height=963268", "/search?q=963268"} {
@@ -1421,8 +1301,7 @@ func TestBlockAndSearchNeedInitData(t *testing.T) {
     }
 }
 
-// The search field must actually be wired, and send its value under a name the
-// server reads.
+// The search field sends its value to /search.
 func TestSearchFieldIsWired(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{}.options()), "/", "").Body.String()
     for _, want := range []string{`name="q"`, `hx-get="search"`,
@@ -1436,12 +1315,8 @@ func TestSearchFieldIsWired(t *testing.T) {
     }
 }
 
-// The Watches tab lists the caller's own watches, both kinds, shortened and
-// linked to the same pages a search opens.
-//
-// each row links to the details page for its kind, carrying the full id
-// from=watches is what sends Back to the watch list rather than to the
-// Addresses placeholder or the block list
+// The Watches tab lists the reader's addresses and transactions, linked to
+// their pages.
 func TestWatchesListsBoth(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{w: liveWatches()}.options())
     var body = get(h, "/watches", freshInitData("TESTTOKEN")).Body.String()
@@ -1459,10 +1334,7 @@ func TestWatchesListsBoth(t *testing.T) {
     }
 }
 
-// The one thing that must never break: a watch list is per-user, and the caches
-// are keyed by URL — identical for everyone. Two users must not see each other.
-//
-// and back again, in case the first response was cached under the URL
+// Two users get their own watch lists from the same URL.
 func TestWatchesAreNotSharedBetweenUsers(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{w: liveWatches()}.options())
     var mine = signInitData("TESTTOKEN", map[string]string{
@@ -1484,7 +1356,7 @@ func TestWatchesAreNotSharedBetweenUsers(t *testing.T) {
     }
 }
 
-// chatOf reads the id Telegram signs, which is what scopes the list.
+// chatOf reads the signed user id.
 func TestChatOfReadsSignedUser(t *testing.T) {
     if got := chatOf(freshInitData("TESTTOKEN")); got != 42 {
         t.Errorf("chatOf = %d, want 42", got)
@@ -1496,7 +1368,7 @@ func TestChatOfReadsSignedUser(t *testing.T) {
     }
 }
 
-// Watching nothing is a different answer from the lookup failing.
+// An empty watch list and a failed one read differently.
 func TestWatchesEmptyAndFailed(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{w: map[int64]app.Watches{42: {OK: true}}}.options())
     if body := get(h, "/watches", freshInitData("TESTTOKEN")).Body.String(); !strings.Contains(body, "not watching anything yet") {
@@ -1508,8 +1380,7 @@ func TestWatchesEmptyAndFailed(t *testing.T) {
     }
 }
 
-// The list is per-user, so it must need a signature and must never be rendered
-// into the shell page, which is one cached copy served to every visitor.
+// The watch list needs a signature and is not in the shell page.
 func TestWatchesNeverInThePage(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{f: liveFees(), w: liveWatches()}.options())
     if w := get(h, "/watches", ""); w.Code != 401 {
@@ -1526,8 +1397,7 @@ func TestWatchesNeverInThePage(t *testing.T) {
     }
 }
 
-// The container in the page and the one the fragment returns must ask for the
-// same thing, or the tab would stop refreshing after its first swap.
+// The page's watch panel and the returned one have the same attributes.
 func TestWatchPanelWiringMatches(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{w: liveWatches()}.options())
     var page = get(h, "/", "").Body.String()
@@ -1548,9 +1418,7 @@ func TestWatchPanelWiringMatches(t *testing.T) {
     }
 }
 
-// Back should put the reader where they started. A page opened from the search
-// field returns to Home, one opened from the watch list returns to Watches, and
-// one opened from the block list stays on Blocks.
+// Back returns to the tab the page was opened from.
 func TestBackReturnsToOrigin(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo(),
         t: liveTx(), a: liveAddr()}.options())
@@ -1573,8 +1441,7 @@ func TestBackReturnsToOrigin(t *testing.T) {
     }
 }
 
-// Following Back must actually land on that tab, which is the restoring
-// endpoint's job — it carries the reader on with HX-Trigger.
+// The Back endpoints switch to the tab they are asked for.
 func TestBackEndpointsSwitchTab(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1591,9 +1458,7 @@ func TestBackEndpointsSwitchTab(t *testing.T) {
     }
 }
 
-// The block list is also what an empty list reloads through, and the batches
-// carry no tab of their own. None of that may move a reader off whatever tab
-// they are on, so these stay silent unless Back explicitly asked for a switch.
+// The block list does not switch tabs unless asked to.
 func TestBlockListDoesNotHijackTheTab(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1605,8 +1470,7 @@ func TestBlockListDoesNotHijackTheTab(t *testing.T) {
     }
 }
 
-// The origin arrives in a URL a user can edit and is interpolated into a JSON
-// header, so only known panel names may pass.
+// An unknown origin is ignored.
 func TestOriginIsValidated(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks(), d: liveBlockInfo()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1620,12 +1484,8 @@ func TestOriginIsValidated(t *testing.T) {
     }
 }
 
-// The miner name in the block list opens its own page.
-//
-// pool names have spaces ("SBI Crypto", "Foundry USA"), so the link has to
-// survive the URL — an unescaped space would truncate the name
-//
-// an unattributed miner is still plain text: there is no pool to open
+// A miner's name opens its page, spaces included, and an unattributed one is
+// plain text.
 func TestMinerLinkAndPage(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1644,8 +1504,7 @@ func TestMinerLinkAndPage(t *testing.T) {
     }
 }
 
-// The miner page: the name as the title, Back on its left, and the same figures
-// /miners prints.
+// The miner page has the pool's name, figures and a Back button.
 func TestMinerDetailsRender(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{b: liveBlocks()}.options())
     var body = get(h, "/miner?name=AntPool", freshInitData("TESTTOKEN")).Body.String()
@@ -1667,7 +1526,7 @@ func TestMinerDetailsRender(t *testing.T) {
     }
 }
 
-// A pool with no statistics yet says so rather than showing zeros as fact.
+// An unknown pool says nothing was found.
 func TestMinerDetailsUnknown(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = get(h, "/miner?name=NoSuchPool", freshInitData("TESTTOKEN")).Body.String()
@@ -1679,7 +1538,7 @@ func TestMinerDetailsUnknown(t *testing.T) {
     }
 }
 
-// The name comes from a URL a user can edit, and pool names have spaces in them.
+// A miner's name is read from the URL, and an empty one refused.
 func TestMinerNameHandling(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1694,15 +1553,8 @@ func TestMinerNameHandling(t *testing.T) {
     }
 }
 
-// The bell sits in the title row of the two pages that have something to watch,
-// and loads its own state — the page around it is cached and shared, so the
-// pushed/unpushed state cannot be rendered into it.
-//
-// a confirmed transaction has nothing left to wait for, so the bell is gone
-//
-// the shared, cached page must not carry anyone's watch state
-//
-// a block and a miner have nothing to watch
+// The address and unconfirmed transaction pages have a bell that loads its own
+// state. Other pages have none.
 func TestWatchButtonOnDetailsPages(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{t: liveTx(), a: liveAddr(), b: liveBlocks(), d: liveBlockInfo()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1731,13 +1583,8 @@ func TestWatchButtonOnDetailsPages(t *testing.T) {
     }
 }
 
-// Pushed when watching, unpushed when not, and tapping flips it. The POST
-// carries the state it wants rather than toggling, so a stale button cannot
-// undo a watch the reader did not touch.
-//
-// it stays pushed on a fresh read, which is the whole point
-//
-// and tapping again removes it
+// The bell shows whether the reader watches the page, and tapping it sets the
+// state it names.
 func TestWatchButtonTogglesAndReflectsState(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1768,8 +1615,7 @@ func TestWatchButtonTogglesAndReflectsState(t *testing.T) {
     }
 }
 
-// Whether a reader watches something is per-user, so the button must never be
-// cached: two users looking at the same page see their own state.
+// The bell's state is per user and never cached.
 func TestWatchButtonIsPerUser(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var mine = freshInitData("TESTTOKEN")
@@ -1786,8 +1632,7 @@ func TestWatchButtonIsPerUser(t *testing.T) {
     }
 }
 
-// The button is data, so it needs a signature, and its parameters come from a
-// URL a user can edit.
+// The bell needs a signature and valid parameters.
 func TestWatchButtonGuards(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -1802,9 +1647,7 @@ func TestWatchButtonGuards(t *testing.T) {
     }
 }
 
-// Outside Telegram there is nobody to file a watch for, so the button is hidden
-// — by a body class set once at load, since details pages arrive later by swap
-// and any script inside them would not re-run.
+// The bell is hidden outside Telegram.
 func TestWatchButtonHiddenOutsideTelegram(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, `classList.add("tg")`) {
@@ -1818,8 +1661,7 @@ func TestWatchButtonHiddenOutsideTelegram(t *testing.T) {
     }
 }
 
-// A failed set must not leave the button claiming a state the store does not
-// have.
+// A failed set shows an error on the bell.
 func TestWatchButtonReportsFailure(t *testing.T) {
     var h = handler(t, "TESTTOKEN", failingSource{}.options())
     var body = post(h, "/watch?kind=address&id="+liveAddress+"&on=1", freshInitData("TESTTOKEN")).Body.String()
@@ -1831,13 +1673,7 @@ func TestWatchButtonReportsFailure(t *testing.T) {
     }
 }
 
-// Font sizes are relative so the page follows the font size the reader chose in
-// their phone's settings; a px size ignores it, which is what made the text read
-// too small on a high-density screen.
-//
-// Every declaration must be relative — rem, or a min()/max() built on rem.
-// The root's own is the exception: it is the base the rest are fractions of,
-// so it cannot be relative to itself.
+// Every font size but the root's is relative.
 func TestFontSizesAreRelative(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if n := strings.Count(body, "font-size: "); n == 0 {
@@ -1857,14 +1693,7 @@ func TestFontSizesAreRelative(t *testing.T) {
     }
 }
 
-// Every size being relative is what lets one rule move the whole page, which is
-// how the text is made bigger on a phone: Telegram's webview does not pass the
-// reader's own font setting down to the root.
-//
-// Width alone matched Telegram Desktop too, which shows a Mini App in a
-// phone-width panel and came out oversized on a monitor.
-//
-// It must be set before the body renders, or every size jumps once it lands.
+// The root font size is larger on phones, set before the body renders.
 func TestPhoneBaseFontSize(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, "@media (max-width: 480px)") {
@@ -1887,14 +1716,7 @@ func TestPhoneBaseFontSize(t *testing.T) {
     }
 }
 
-// Windows renders the panel larger than the other desktops, so it takes the
-// opposite correction. Telegram cannot answer this one — Windows, Linux and
-// macOS all report "tdesktop" — so the OS is read from the browser.
-//
-// Both rules have equal specificity, so a device matching each would be
-// decided by their order in the stylesheet rather than by anything real.
-//
-// Set before the body renders, like the phone class, or the size jumps.
+// The root font size is smaller on Windows, set before the body renders.
 func TestWindowsBaseFontSize(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     var i = strings.Index(body, "@media (max-width: 480px)")
@@ -1920,13 +1742,8 @@ func TestWindowsBaseFontSize(t *testing.T) {
     }
 }
 
-// Two sizes cannot simply scale, and both are guarded rather than left to break.
-//
-// below 16px iOS zooms the whole page whenever the search field is focused,
-// which a smaller font setting would otherwise cause
-//
-// six columns of percentages already measure their cells, so they yield to
-// the width once it runs out
+// The search field's font is at least 16px, and the market percentages shrink
+// with the width.
 func TestFontSizeGuards(t *testing.T) {
     var body = get(handler(t, "TESTTOKEN", fakeSource{f: liveFees()}.options()), "/", "").Body.String()
     if !strings.Contains(body, "font-size: max(1.0625rem, 16px)") {
@@ -1937,9 +1754,7 @@ func TestFontSizeGuards(t *testing.T) {
     }
 }
 
-// isRootRule reports whether a declaration sits in a rule on the root element,
-// whose own font size is the base every rem is a fraction of and so is the one
-// size that cannot itself be relative.
+// isRootRule reports whether a declaration is in a rule for the root element.
 func isRootRule(before string) bool {
     var open = strings.LastIndex(before, "{")
     if open < 0 { return false }
@@ -1958,16 +1773,7 @@ func indexesOf(s, sub string) []int {
     }
 }
 
-// An open event stream must not hold the server open. Shutdown waits for
-// connections to fall idle and a stream never does on its own, so before this it
-// waited out the caller's whole timeout and then reported "context deadline
-// exceeded" — which is what the bot's logs showed on every restart.
-//
-// a real listener and a real connection: the point is what Shutdown does
-// with a live streaming request, which a recorder cannot exercise
-//
-// the bot allows 15s for every server together; a stream that ends when
-// asked takes milliseconds
+// Shutdown ends open event streams instead of waiting for them.
 func TestShutdownDoesNotWaitForEventStreams(t *testing.T) {
     var probe, err = net.Listen("tcp", "127.0.0.1:0")
     if err != nil { t.Fatalf("pick a port: %v", err) }
@@ -2008,8 +1814,7 @@ func TestShutdownDoesNotWaitForEventStreams(t *testing.T) {
 }
 
 
-// postForm is how the alias dialog's buttons reach the server: from inside a
-// form, so what they act on arrives as form values rather than in the URL.
+// postForm posts form values with the given initData.
 func postForm(h http.Handler, path, initData string, form url.Values) *httptest.ResponseRecorder {
     var r = httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
     r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -2019,10 +1824,8 @@ func postForm(h http.Handler, path, initData string, form url.Values) *httptest.
     return w
 }
 
-// Filing a watch is only the first half: the answer asks the page to open the
-// alias dialog, which is what names it. Unwatching asks for nothing.
-//
-// and the watch list has changed, so it re-fetches itself
+// Filing a watch asks the page to open the alias dialog, and removing one does
+// not.
 func TestWatchAsksForAnAlias(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2051,7 +1854,7 @@ func TestWatchAsksForAnAlias(t *testing.T) {
     }
 }
 
-// The dialog names the watch the bell just filed.
+// The alias dialog names a watch.
 func TestSetAlias(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2068,8 +1871,7 @@ func TestSetAlias(t *testing.T) {
     }
 }
 
-// Save on an empty field is how a reader dismisses the dialog, so it must leave
-// the watch alone rather than clearing the name it already has.
+// An empty alias leaves the watch's name alone.
 func TestEmptyAliasChangesNothing(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2086,8 +1888,7 @@ func TestEmptyAliasChangesNothing(t *testing.T) {
     }
 }
 
-// A label is all an alias is, and this endpoint is reachable without the page,
-// so an enormous one is cut rather than stored whole.
+// A long alias is cut.
 func TestLongAliasIsCut(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     postForm(h, "/alias", freshInitData("TESTTOKEN"), url.Values{
@@ -2097,7 +1898,7 @@ func TestLongAliasIsCut(t *testing.T) {
     }
 }
 
-// An alias is per-user, like everything else on the Watches tab.
+// /alias needs a signature.
 func TestAliasNeedsInitData(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var res = postForm(h, "/alias", "", url.Values{
@@ -2110,8 +1911,7 @@ func TestAliasNeedsInitData(t *testing.T) {
     }
 }
 
-// The dialog's Delete button posts from inside the form, so the id it removes
-// arrives as a form value rather than in the URL.
+// The dialog's Delete button removes the watch named by its form.
 func TestDeleteFromTheAliasDialog(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2131,8 +1931,7 @@ func TestDeleteFromTheAliasDialog(t *testing.T) {
     }
 }
 
-// Every row carries what the edit dialog needs, since the dialog itself is in
-// the shared page and knows nothing until a row tells it.
+// Every watch row carries an edit icon with what the dialog needs.
 func TestWatchRowsCarryAnEditIcon(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{w: liveWatches()}.options())
     var body = get(h, "/watches", freshInitData("TESTTOKEN")).Body.String()
@@ -2147,13 +1946,7 @@ func TestWatchRowsCarryAnEditIcon(t *testing.T) {
 }
 
 
-// An id a details row mentions is tappable, and a tap is the same handoff a
-// search makes — so an address opens on the Addresses tab and a block on Blocks,
-// with no classification of its own.
-//
-// the text around an id stays plain, and the whole line still reads the same
-//
-// a row with no id in it renders as it always did
+// The ids in a details row are links, and the text around them is unchanged.
 func TestDetailsRowsLinkTheirIds(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{t: liveTx(), a: liveAddr(), d: liveBlockInfo()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2180,12 +1973,7 @@ func TestDetailsRowsLinkTheirIds(t *testing.T) {
     }
 }
 
-// A tapped id carries the page's own origin, so Back keeps returning to where
-// the reader started rather than to whichever page they came through.
-//
-// and /search honours it, rather than sending everything back to Home
-//
-// an origin that is not a panel falls back to Home, since it reaches a URL
+// A linked id carries the page's origin through /search.
 func TestLinkedIdsKeepTheOrigin(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{t: liveTx(), a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2203,11 +1991,8 @@ func TestLinkedIdsKeepTheOrigin(t *testing.T) {
 }
 
 
-// a block hash has a txid's shape, so it arrives at /tx — and comes back as a
-// block, which has nothing to watch. The bell follows what the page turned out
-// to be, not what the URL asked for.
-//
-// a real, still-unconfirmed transaction at the same endpoint still has its bell
+// A block hash opened as a transaction has no bell, and an unconfirmed
+// transaction has one.
 func TestBlockByHashHasNoWatchButton(t *testing.T) {
     var hash = "0000000000000000000209d0dbbd5a37b0e0e0a2f8a1ba36d6f4f0e9c0b1a2f3"
     var txs = liveTx()
@@ -2231,10 +2016,7 @@ func TestBlockByHashHasNoWatchButton(t *testing.T) {
     }
 }
 
-// The Addresses tab opens on Rich: a first batch of rows, the button for that
-// list lit, and the sentinel that fetches the next batch below them.
-//
-// and the other two are offered, unlit
+// The Addresses tab opens on Rich, with the other lists offered.
 func TestAddressListOpensOnRich(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var body = get(h, "/addresses", freshInitData("TESTTOKEN")).Body.String()
@@ -2254,8 +2036,7 @@ func TestAddressListOpensOnRich(t *testing.T) {
     }
 }
 
-// Each button re-renders the whole panel, which is what keeps the lit button and
-// the rows under it in step without the page tracking which list it is showing.
+// Switching lists renders the whole panel again.
 func TestAddressListSwitchesKind(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2277,8 +2058,7 @@ func TestAddressListSwitchesKind(t *testing.T) {
     }
 }
 
-// A kind arrives in a URL a user can edit and goes straight back out into the
-// links the batch renders, so an unknown one becomes the list the tab opens on.
+// An unknown kind gives the default list.
 func TestAddressListKindIsValidated(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var body = get(h, `/addresses?kind="},"evil":{"`, freshInitData("TESTTOKEN")).Body.String()
@@ -2290,8 +2070,7 @@ func TestAddressListKindIsValidated(t *testing.T) {
     }
 }
 
-// The scroll sentinel appends rows alone — no panel, no buttons — and hands the
-// next offset to a fresh sentinel below them.
+// The sentinel appends rows with the next offset.
 func TestAddressListAppends(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var body = get(h, "/moreaddrs?kind=rich&from=15", freshInitData("TESTTOKEN")).Body.String()
@@ -2309,8 +2088,7 @@ func TestAddressListAppends(t *testing.T) {
     }
 }
 
-// The end of the list simply has no sentinel, so the scroll stops rather than
-// asking forever.
+// The last batch has no sentinel.
 func TestAddressListEnds(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var body = get(h, "/moreaddrs?kind=active&from=35", freshInitData("TESTTOKEN")).Body.String()
@@ -2322,8 +2100,7 @@ func TestAddressListEnds(t *testing.T) {
     }
 }
 
-// from=0 would append the first batch underneath itself, so it is refused rather
-// than read as the top of the list.
+// An offset of zero is refused.
 func TestAddressListRejectsBadOffset(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     for _, p := range []string{"/moreaddrs?kind=active&from=0", "/moreaddrs?kind=active",
@@ -2334,9 +2111,7 @@ func TestAddressListRejectsBadOffset(t *testing.T) {
     }
 }
 
-// Nothing is ever inserted above these rows — the buckets are loaded offline —
-// so unlike the block list there is no sentinel on top and nothing waits on an
-// event.
+// The address lists wait for no events.
 func TestAddressListDoesNotWaitForEvents(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2348,8 +2123,7 @@ func TestAddressListDoesNotWaitForEvents(t *testing.T) {
     }
 }
 
-// A row opens the address page, and Back returns to the list it was opened from
-// — that list, at that row.
+// Back from an address returns to its list, at its row.
 func TestAddressRowLinksBackToItsList(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs(), a: liveAddr()}.options())
     var data = freshInitData("TESTTOKEN")
@@ -2370,8 +2144,7 @@ func TestAddressRowLinksBackToItsList(t *testing.T) {
     }
 }
 
-// Row 0 is the top of the list and an ordinary answer, so it must not be read as
-// "Back did not ask" the way a zero block height is.
+// Row 0 is a valid row to return to.
 func TestAddressListRestoresRowZero(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs(), a: liveAddr()}.options())
     var page = get(h, "/address?a="+liveAddress+"&kind=rich&down=0", freshInitData("TESTTOKEN")).Body.String()
@@ -2381,8 +2154,7 @@ func TestAddressListRestoresRowZero(t *testing.T) {
     }
 }
 
-// A restored list is as deep as the reader had scrolled, so the row Back returns
-// to is actually in it.
+// A restored list reaches the row Back returns to.
 func TestAddressListRestoresDepth(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var body = get(h, "/addresses?kind=rich&down=22", freshInitData("TESTTOKEN")).Body.String()
@@ -2394,8 +2166,7 @@ func TestAddressListRestoresDepth(t *testing.T) {
     }
 }
 
-// The tab is rendered into the page, so opening it costs no round trip — and the
-// copy in the page must be the very fragment the endpoint serves.
+// The page carries the same address list the endpoint serves.
 func TestAddressListIsInThePage(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{al: liveAddrs()}.options())
     var page = get(h, "/", "").Body.String()
@@ -2405,8 +2176,7 @@ func TestAddressListIsInThePage(t *testing.T) {
     }
 }
 
-// An empty bucket says so and still offers the other two lists, rather than
-// rendering a panel with no way out of it.
+// An empty list says so and still offers the others.
 func TestAddressListEmpty(t *testing.T) {
     var h = handler(t, "TESTTOKEN", fakeSource{}.options())
     var body = get(h, "/addresses?kind=rich", freshInitData("TESTTOKEN")).Body.String()

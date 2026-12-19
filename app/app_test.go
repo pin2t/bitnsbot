@@ -5,10 +5,8 @@ import "sync"
 import "testing"
 import "time"
 
-// A listener hears every event Notify announces, and however often the mempool
-// changes, one mempool event per interval — the first at once, the rest folded
-// into one when it is up. Both Mini Apps are listeners, which is what keeps
-// their streams in step.
+// A listener hears every event, with the mempool event throttled to one per
+// interval.
 func TestListenHearsAnnouncedEvents(t *testing.T) {
     var saved = throttled["mempool"]
     throttled["mempool"] = 200 * time.Millisecond

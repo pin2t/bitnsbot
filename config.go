@@ -6,22 +6,9 @@ import "time"
 import "github.com/BurntSushi/toml"
 import "bitnsbot/servers"
 
-// config is every setting the bot takes apart from -config and -verbose,
-// read from the TOML file -config names, one nested struct per section. A key
-// the struct does not name is an error rather than being skipped: a
-// misspelled key would otherwise leave its setting at the default with
-// nothing said.
-//
-// [core] is Bitcoin Core's JSON-RPC endpoint, its credentials (a user and
-// password, or the cookie file Core writes into its data directory) and the
-// ZMQ endpoints publishing hashblock, rawtx and sequence; an empty url runs
-// the bot without a node. [telegram] and [max] are each messenger's token,
-// webhook server and the URL its updates arrive at, whose path is the one the
-// webhook server accepts them on; a messenger starts only with a token. Their
-// .app sections are the Mini Apps' web servers, which an empty listen address
-// disables. [db] is the SQLite database, and [db.backup] where it is copied to
-// (empty disables backups), how old that copy may get, and a command run
-// after each copy with its path as $1 and in $BACKUP_FILE.
+// config is every setting the bot takes apart from -config and -verbose, read
+// from the TOML file -config names, one nested struct per section. A key the
+// struct does not name is an error.
 type config struct {
     Core struct {
         URL      string   `toml:"url"`
@@ -56,13 +43,9 @@ type config struct {
     } `toml:"db"`
 }
 
-// listen is where one server listens, the keys every server section shares.
-// A listen address written plain or http:// is plain HTTP, for a tunnel or a
-// proxy holding the TLS; one written https:// is served over TLS by the bot,
-// from the PEM files cert and key, which it then needs. host is the name the
-// server answers, by the Host header and, over TLS, by SNI — needed by every
-// server sharing an address with another, since it is all their requests can
-// be told apart by.
+// listen is where one server listens, the keys every server section shares. An
+// https:// address is served over TLS from the PEM files cert and key. host is
+// the name the server answers, needed when servers share an address.
 type listen struct {
     Listen string `toml:"listen"`
     Host   string `toml:"host"`
@@ -89,11 +72,8 @@ func defaults() config {
     return c
 }
 
-// loadConfig reads the TOML file at path over the defaults, so a key the file
-// leaves out keeps its default. An empty path is the defaults alone. The
-// servers are checked before anything starts: an https:// address without its
-// certificate, or two servers on one address without a host each, fails here
-// rather than halfway through starting.
+// loadConfig reads the TOML file at path over the defaults and checks the
+// servers it describes. An empty path is the defaults alone.
 func loadConfig(path string) (config, error) {
     var c = defaults()
     if path == "" { return c, nil }
@@ -111,10 +91,8 @@ func loadConfig(path string) (config, error) {
     return c, nil
 }
 
-// listens is the servers the bot will start, so they can be checked against
-// each other before any is: a messenger's two only when it has a token, since
-// without one neither starts and an unused default must not be read as a
-// clash.
+// listens is the servers the bot will start: a messenger's two only when it
+// has a token.
 func (c config) listens() []servers.Options {
     var opts []servers.Options
     if c.Telegram.Token != "" { opts = append(opts, c.Telegram.listen.options("telegram"), c.Telegram.App.options("telegram.app")) }

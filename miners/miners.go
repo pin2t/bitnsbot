@@ -1,11 +1,7 @@
-// Package miners attributes a Bitcoin block to its mining pool, backed by three
-// tables: miners, a row per pool carrying its aggregated statistics, and
-// mineraddr and minertag, the coinbase addresses and coinbase tags each pool is
-// recognised by. The address→pool and tag→pool mappings are built from those
-// tables at Init and kept in memory, since attribution runs for every block on
-// the chain; the tables are what survive a restart, so the definitions are not
-// re-downloaded on every start. A background goroutine keeps them fresh from
-// mempool's pool definitions.
+// Package miners attributes blocks to mining pools and keeps statistics per
+// pool. The miners table has a row per pool, and mineraddr and minertag the
+// coinbase addresses and tags it is recognised by. Attribution is answered
+// from memory, and a background goroutine refreshes the definitions.
 package miners
 
 import "bytes"
@@ -21,13 +17,11 @@ import "bitnsbot/logging"
 
 var db *sql.DB
 
-// sourceURL is mempool's mining-pool definitions (pool name + coinbase output
-// addresses). A package var so tests can point it at a local server.
+// sourceURL is mempool's mining-pool definitions.
 var sourceURL = "https://raw.githubusercontent.com/mempool/mining-pools/master/pools-v2.json"
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
-// updateInterval is how often the bucket is refreshed from the source. A package
-// var so tests can shrink it.
+// updateInterval is how often the definitions are refreshed.
 var updateInterval = 24 * time.Hour
 
 // poolDef is a pool as mempool's definitions file describes it.
@@ -37,25 +31,20 @@ type poolDef struct {
     Tags      []string `json:"tags"`
 }
 
-// tagged is one coinbase tag and the pool that writes it. The tags are a slice
-// sorted by tag rather than a map, because attribution takes the first tag the
-// script contains and a map's iteration order would make that a coin toss
-// between two tags that both match — where the bucket cursor this replaces
-// scanned in key order.
+// tagged is one coinbase tag and the pool that writes it.
 type tagged struct {
     tag  []byte
     name string
 }
 
-// The two mappings are read for every block and written only when the
-// definitions are refreshed, so they are built from the bucket and held here
-// rather than looked up per block.
+// The in-memory address→pool and tag→pool mappings, the tags sorted. indexMu
+// guards them.
 var indexMu sync.RWMutex
 var addrIndex = map[string]string{}
 var tagIndex []tagged
 
-// Init stores the shared handle, creates the three tables when they are missing,
-// and builds the in-memory mappings from the rows.
+// Init stores the handle, creates the tables when they are missing and loads
+// the in-memory mappings.
 func Init(handle *sql.DB) error {
     db = handle
     if db == nil { return nil }
@@ -70,13 +59,7 @@ func Init(handle *sql.DB) error {
     return loadIndex()
 }
 
-// loadIndex rebuilds the in-memory mappings from mineraddr and minertag. Init and
-// update are the only things that change what they are built from.
-//
-// The two tables are read into memory rather than queried per block because that
-// is what attribution is: every block on the chain asks about a handful of
-// addresses and one coinbase script, and the tag side is a substring match that no
-// index can serve anyway.
+// loadIndex rebuilds the in-memory mappings from the tables.
 func loadIndex() error {
     if db == nil { return nil }
     var addrs = map[string]string{}
@@ -112,21 +95,15 @@ func loadIndex() error {
     return nil
 }
 
-// Name returns the mining pool that owns a coinbase output address, or "" when
-// the address is not a known pool address.
+// Name returns the pool a coinbase output address belongs to, or "".
 func Name(address string) string {
     indexMu.RLock()
     defer indexMu.RUnlock()
     return addrIndex[address]
 }
 
-// Attribute returns the mining pool that produced a block: from a coinbase output
-// address when one of them is a known pool address, else from the pool tag
-// embedded in the coinbase script (coinbaseHex, the scriptSig of the coinbase
-// input). Returns "" when neither matches. The tag fallback carries most of the
-// attribution in practice — the big pools rotate payout addresses far faster than
-// the definitions list them, so on mainnet an address-only lookup misses AntPool,
-// Foundry, F2Pool and friends entirely.
+// Attribute returns the pool that mined a block: by any of its coinbase output
+// addresses, else by a tag in the coinbase script, else "".
 func Attribute(addresses []string, coinbaseHex string) string {
     indexMu.RLock()
     defer indexMu.RUnlock()
@@ -141,23 +118,15 @@ func Attribute(addresses []string, coinbaseHex string) string {
     return ""
 }
 
-// empty reports whether no pool definitions are loaded yet (a fresh install that
-// has never fetched the source).
+// empty reports whether no pool definitions are loaded yet.
 func empty() bool {
     indexMu.RLock()
     defer indexMu.RUnlock()
     return len(addrIndex) == 0
 }
 
-// store merges the fetched definitions into the three tables and reports how many
-// addresses and tags were new.
-//
-// The pool row comes first and its addresses and tags after it, which is what the
-// foreign keys require — and the order says what they say: an address belongs to a
-// pool, so the pool has to exist. Each is an `insert … on conflict do nothing`, so
-// what is already there is left alone and `RowsAffected` counts what was not: the
-// source only ever adds, and a pool that stops listing an address it once used
-// still attributes the blocks it mined with it.
+// store adds the fetched definitions to the tables and reports how many
+// addresses and tags were new. Nothing is ever removed.
 func store(pools []poolDef) (added, tags int, err error) {
     if db == nil { return 0, 0, nil }
     var tx, terr = db.Begin()
@@ -182,8 +151,8 @@ func store(pools []poolDef) (added, tags int, err error) {
     return added, tags, loadIndex()
 }
 
-// insertAll runs one statement over a pool's addresses or tags and reports how
-// many of them were not already there.
+// insertAll runs one insert over a pool's addresses or tags and reports how
+// many were new.
 func insertAll(tx *sql.Tx, query, name string, values []string) (int, error) {
     var added int
     for _, v := range values {
@@ -197,8 +166,7 @@ func insertAll(tx *sql.Tx, query, name string, values []string) (int, error) {
     return added, nil
 }
 
-// update fetches the pool definitions and merges each pool's addresses and tags
-// into its record, leaving the aggregated statistics in it alone.
+// update fetches the pool definitions and stores them.
 func update() {
     logging.Net("miners → GET %s", sourceURL)
     var resp, err = httpClient.Get(sourceURL)
@@ -233,9 +201,8 @@ func update() {
     logging.Info("miners updated: %d pools, %d new addresses, %d new tags", len(pools), added, tags)
 }
 
-// Start keeps the definitions fresh in the background: an initial fetch only when
-// nothing is loaded (so a fresh install gets data, but a populated bucket is not
-// re-downloaded on every restart), then a refresh every updateInterval.
+// Start keeps the definitions fresh in the background, fetching at once only
+// when none are loaded.
 func Start() {
     go func() {
         if empty() { update() }

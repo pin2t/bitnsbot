@@ -9,9 +9,7 @@ import "reflect"
 import "testing"
 import "time"
 
-// The empty verack message is the canonical Bitcoin wire test vector: magic,
-// "verack" padded to 12 bytes, a zero length, and 5df6e0e2 — the first four bytes
-// of the double SHA-256 of nothing.
+// An empty verack matches the canonical Bitcoin test vector.
 func TestMessageEnvelope(t *testing.T) {
     var want = "f9beb4d976657261636b0000000000000000000" + "05df6e0e2"
     if got := hex.EncodeToString(message("verack", nil)); got != want {
@@ -29,10 +27,7 @@ func TestMessageEnvelope(t *testing.T) {
     }
 }
 
-// The version payload is written by hand, so pin its layout: the fixed fields,
-// the one-byte length prefix on the user agent, and relay=0 at the end.
-//
-// the address we tell the peer it is
+// The version payload has the expected layout.
 func TestVersionPayload(t *testing.T) {
     var payload = versionPayload(net.ParseIP("1.2.3.4"), 8333)
     var uaAt = 4 + 8 + 8 + 26 + 26 + 8
@@ -59,8 +54,7 @@ func TestVersionPayload(t *testing.T) {
     }
 }
 
-// The addr payload is one entry: the count, a timestamp, and the 26-byte network
-// address carrying services, the IPv4-mapped IP and the port in network order.
+// The addr payload has the expected layout.
 func TestAddrPayload(t *testing.T) {
     var payload = addrPayload(net.ParseIP("178.46.128.227"), 8333)
     if len(payload) != 31 {
@@ -84,11 +78,7 @@ func TestAddrPayload(t *testing.T) {
     }
 }
 
-// Only IPv4 peers are contacted: IPv6 needs a working route and .onion needs Tor,
-// and peers.json is full of both.
-//
-// -live drops the address btcd has never managed to connect to; most of a
-// real peers.json is exactly that
+// Only IPv4 peers are returned, and liveOnly drops those never reached.
 func TestIPv4Peers(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "peers.json")
     var content = `{"Version":2,"Key":[1,2],"Addresses":[
@@ -118,11 +108,8 @@ func TestIPv4Peers(t *testing.T) {
     }
 }
 
-// The whole exchange against a peer that speaks the protocol: it must see our
-// version, then our verack once it sends its own version, and finally the addr
-// message naming the address we are advertising.
-//
-// noise before verack, must be ignored
+// The handshake completes with a peer that also sends other messages, and the
+// peer gets the address.
 func TestAnnounce(t *testing.T) {
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
     if err != nil {
@@ -177,36 +164,7 @@ func TestAnnounce(t *testing.T) {
     }
 }
 
-// peers.dat stores the addrman key (32 bytes), the new/tried entry counts as
-// uint32 LE, then each address entry as a 34-byte record: a version int32, a
-// timestamp uint32, services uint64, 16-byte IPv4-mapped-IPv6 address and the
-// port in network byte order. Pure IPv6 and .onion addresses are skipped.
-//
-// 32-byte key (all zeros is fine for a test)
-//
-// nNew = 2, nTried = 1 (uint32 LE)
-//
-// nNew
-//
-// nTried
-//
-// helper to append one address entry
-//
-// version
-//
-// time
-//
-// services
-//
-// IP (16 bytes)
-//
-// port (BE)
-//
-// entry 1: IPv4 1.2.3.4:8333
-//
-// entry 2: pure IPv6 — must be skipped
-//
-// entry 3 (tried): IPv4 5.6.7.8:9333
+// The IPv4 entries of a peers.dat are returned, and an IPv6 one is skipped.
 func TestCorePeers(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "peers.dat")
     var buf = make([]byte, 0, 40+3*34)
@@ -236,7 +194,7 @@ func TestCorePeers(t *testing.T) {
     }
 }
 
-// A file smaller than 40 bytes (key+counts) is rejected.
+// A file shorter than its header is refused.
 func TestCorePeersTooShort(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "peers.dat")
     if err := os.WriteFile(path, make([]byte, 20), 0600); err != nil {
@@ -247,9 +205,7 @@ func TestCorePeersTooShort(t *testing.T) {
     }
 }
 
-// A peers.dat with zero entries returns an empty list without error.
-//
-// key + nNew=0 + nTried=0
+// A peers.dat with no entries gives an empty list.
 func TestCorePeersEmpty(t *testing.T) {
     var path = filepath.Join(t.TempDir(), "peers.dat")
     var buf = make([]byte, 40)
@@ -264,9 +220,7 @@ func TestCorePeersEmpty(t *testing.T) {
         t.Fatalf("peers = %v, want empty", got)
     }
 }
-// A peer that never finishes the handshake must not hang the worker.
-//
-// accept and say nothing
+// A peer that never finishes the handshake times out.
 func TestAnnounceTimesOut(t *testing.T) {
     var ln, err = net.Listen("tcp", "127.0.0.1:0")
     if err != nil {

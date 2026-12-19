@@ -39,21 +39,15 @@ import "sort"
 var configPath      = flag.String("config", "", "path to the TOML configuration file")
 var verbose         = flag.Int("verbose", 0, "log verbosity: 0=ERR/WARN/status, 1=+INFO, 2=+NET/DB (raw external traffic and storage requests)")
 
-// stopBackup ends the backup goroutine, set when db.backup.path started one. shutdown
-// runs it before closing the database, since a copy in flight is reading it.
+// stopBackup ends the backup goroutine, when one was started.
 var stopBackup func()
 
 var ver = "1.4"
 var commit = ""
 
-// The statistics collector reads the same blocks on a pass of its own:
-// the index says which transactions an address is in, where this says
-// what they did to it, and the two advance at different rates.
-//
-// At least one of telegram.token and max.token is required, and each messenger is
-// started only if its token is given. A first build of the chain-derived
-// indexes, which is hours of work, is the tools' job (tools/addrindex,
-// tools/addrstat), run against the same database file the bot then serves from.
+// main reads the config, opens the database, connects to Bitcoin Core, and
+// starts the messengers whose tokens are given along with the background
+// updaters. It then runs until a signal and shuts down.
 func main() {
     var b, _ = debug.ReadBuildInfo()
     if b != nil {
@@ -161,11 +155,8 @@ func main() {
     shutdown()
 }
 
-// shutdown tears down in dependency order: the webhook servers and the Mini
-// Apps first, waiting for the handlers in flight, since those handlers use the
-// database; then the notifiers and the backup, both before closeDB, so the
-// database is not closed under a copy in flight or a rebuild that is writing
-// to it.
+// shutdown tears down in dependency order: the webhook servers and Mini Apps,
+// then the notifiers and the backup, then the database.
 func shutdown() {
     logging.Status("shutting down")
     var ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
@@ -183,11 +174,9 @@ func shutdown() {
     }
 }
 
-// message runs a message typed in a chat on a platform — Telegram and MAX both
-// hand theirs here, so a command behaves the same on either. The chat is
-// recorded first (chats.Update) — its language among the rest, since every reply
-// is translated through it — with body, the update as the platform sent it,
-// kept if this is the chat's first.
+// message handles a message typed in a chat on either platform: it records the
+// chat, logs the message and dispatches it. body is the update as the platform
+// sent it.
 func message(platform string, chat int64, name, text, lang string, body []byte) {
     if err := chats.Update(platform, chat, lang, body); err != nil { logging.Err("record chat %d: %v", chat, err) }
     logMessage(platform, chat, name, text)
@@ -230,50 +219,44 @@ func message(platform string, chat int64, name, text, lang string, body []byte) 
     }
 }
 
-// callback runs a tapped id button. The button carries the full id, so the
-// lookup is just /info on it.
+// callback handles a tapped id button by running /info on the id it carries.
 func callback(platform string, chat int64, name, id, lang string, body []byte) {
     if err := chats.Update(platform, chat, lang, body); err != nil { logging.Err("record chat %d: %v", chat, err) }
     logMessage(platform, chat, name, id)
     info(platform, chat, id)
 }
 
-// started answers the bot being started in a chat — MAX tells of it as an
-// update of its own, where Telegram sends /start as a message — with the start
-// message.
+// started answers the bot being started in a chat with the start message.
 func started(platform string, chat int64, name, lang string, body []byte) {
     if err := chats.Update(platform, chat, lang, body); err != nil { logging.Err("record chat %d: %v", chat, err) }
     logMessage(platform, chat, name, "/start")
     start(platform, chat)
 }
 
-// chatNames remembers who each chat last heard from, so a message sent to it —
-// a reply, or a notification long after — is logged with a name as well as the
-// chat id. Bounded like chatLangs, since anyone can message the bot.
+// chatNames remembers who each chat last heard from, so messages sent to it
+// are logged with a name.
 var chatNames = lru.New[chatKey, string](10000)
 
 // logLimit is how many characters of a message the log keeps.
 const logLimit = 100
 
-// logMessage logs a message received in chat from name, and remembers the name
-// for what is sent back (logSent).
+// logMessage logs a message received in a chat and remembers the sender's
+// name.
 func logMessage(platform string, chat int64, name, text string) {
     chatNames.Put(chatKey{platform, chat}, name)
     logging.Info("bot (%s) <-- %s (%d): %s", platform, name, chat, logText(text))
 }
 
-// logSent logs a message sent to chat, under the name the chat was last heard
-// from as, "unknown" when it has not been since the bot started.
+// logSent logs a message sent to a chat, under the name it was last heard from
+// as.
 func logSent(platform string, chat int64, text string) {
     var name, ok = chatNames.Get(chatKey{platform, chat})
     if !ok { name = "unknown" }
     logging.Info("bot (%s) --> %s (%d): %s", platform, name, chat, logText(text))
 }
 
-// logText is a message as one log line: its HTML tags dropped and entities
-// decoded, since every reply is HTML, its line breaks made spaces, and cut to
-// logLimit characters followed by "...". Characters, not bytes, so a Russian
-// message is not cut inside a letter.
+// logText renders a message as one log line: tags dropped, entities decoded,
+// line breaks made spaces, cut to logLimit characters.
 func logText(text string) string {
     var plain = html.UnescapeString(htmlTag.ReplaceAllString(text, ""))
     plain = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(plain)
@@ -293,10 +276,8 @@ func parseCommand(text string) (command, arg string) {
     return command, arg
 }
 
-// commands is the single source for both /start's listing and the command menu
-// Telegram shows beside the input field, so the two cannot drift apart. The menu
-// description is the part of the line after the dash; keeping the whole /start
-// line as the key means the existing translations keep working untouched.
+// commands lists the bot's commands, for both the /start reply and the command
+// menu. The menu description is the part of the line after the dash.
 var commands = []struct{ name, line string }{
     {"info", "• <b>/info</b> — look up a transaction, block, or address\n"},
     {"watch", "• <b>/watch</b> — get notified when an address receives a payment, or when a transaction confirms\n"},
@@ -313,7 +294,7 @@ func start(platform string, chat int64) {
     send(platform, chat, startText(chatLang(platform, chat)), nil)
 }
 
-// startText is the /start reply in a language, shared by Telegram and MAX.
+// startText is the /start reply in a language.
 func startText(lang string) string {
     var text = i18nl(lang).String("<a href=\"https://bitnsbot.com\">Bitnsbot</a>. I keep an eye on the Bitcoin network for you.") + "\n\n"
     for _, c := range commands { text += i18nl(lang).String(c.line) }
@@ -329,9 +310,8 @@ func menuDescription(line string) string {
     return strings.TrimSuffix(desc, "\n")
 }
 
-// menus is the command menu Telegram shows beside the input field, one list
-// per language. Telegram stores a separate list per language_code and falls back
-// to the list registered without one, so English goes in under an empty code.
+// menus is the command menu in every language, keyed by language code. English
+// is under an empty code.
 func menus() map[string][]telegram.Command {
     var langs = []string{""}
     for lang := range langTrans { langs = append(langs, lang) }
@@ -345,32 +325,27 @@ func menus() map[string][]telegram.Command {
     return out
 }
 
-// chatKey names a chat on a platform: chatNames is keyed by it, since a chat
-// number alone is ambiguous between Telegram and MAX.
+// chatKey names a chat on a platform.
 type chatKey struct {
     platform string
     chat     int64
 }
 
-// maxSubscriptionsPerChat bounds how many subscriptions (address and transaction
-// watches) a single chat may hold at once. watchCmd rejects a new watch once the
-// chat already has this many.
+// maxSubscriptionsPerChat bounds how many address and transaction watches one
+// chat may hold.
 const maxSubscriptionsPerChat = 500
 
-// atWatchLimit reports whether this chat may add another watch. The cap counts
-// both kinds together: each address watch costs a live goroutine and a channel
-// in the notification fan-out, and every one is woken for every match.
+// atWatchLimit reports whether a chat already holds as many watches, of both
+// kinds together, as it may.
 func atWatchLimit(platform string, chat int64) (bool, error) {
     var count, err = watches.Count(platform, chat)
     if err != nil { return false, err }
     return count+len(txwatches.For(platform, chat)) >= maxSubscriptionsPerChat, nil
 }
 
-// addWatch records a watch and starts everything that makes it fire: the store
-// or the in-memory list, the notifier goroutine, and the local script/outpoint
-// matcher. /watch and the Mini App's bell both go through here, so a watch added
-// either way behaves identically. msg is the update the watch is made by, which
-// an address watch keeps; the Mini App has none and passes nil.
+// addWatch records a watch and starts what makes it fire: the notifier
+// goroutine and the local matcher for an address, the in-memory list for a
+// transaction. msg is the update the watch is made by, nil from the Mini App.
 func addWatch(platform string, chat int64, target, alias string, msg []byte) error {
     if app.IsTxID(target) {
         txwatches.Add(target, platform, chat, alias)
@@ -383,8 +358,8 @@ func addWatch(platform string, chat int64, target, alias string, msg []byte) err
     return nil
 }
 
-// removeWatch reverses addWatch and reports whether anything was actually being
-// watched, which is what tells a caller "you weren't watching that".
+// removeWatch reverses addWatch and reports whether anything was being
+// watched.
 func removeWatch(platform string, chat int64, target string) (bool, error) {
     if app.IsTxID(target) {
         if txwatches.Remove(target, platform, chat) == 0 { return false, nil }
@@ -401,11 +376,9 @@ func removeWatch(platform string, chat int64, target string) (bool, error) {
     return true, nil
 }
 
-// setAlias renames an existing watch and reports whether one was there to rename.
-// The notifier goroutine holds its alias by value, so an address watch is
-// restarted rather than only rewritten — otherwise notifications would keep
-// announcing the old name until the next restart. Pending confirmations are
-// renamed too, so one already in flight arrives under the new name.
+// setAlias renames an existing watch and reports whether there was one. It
+// restarts the address's notifier and renames its pending confirmations, so
+// later messages carry the new name.
 func setAlias(platform string, chat int64, target, alias string) (bool, error) {
     if app.IsTxID(target) { return txwatches.SetAlias(target, platform, chat, alias) > 0, nil }
     var renamed, err = watches.SetAlias(platform, chat, target, alias)
@@ -418,8 +391,7 @@ func setAlias(platform string, chat int64, target, alias string) (bool, error) {
     return true, nil
 }
 
-// watching reports whether this chat already watches target, which is what the
-// Mini App's bell renders as pushed or unpushed.
+// watching reports whether a chat watches target.
 func watching(platform string, chat int64, target string) bool {
     if app.IsTxID(target) {
         for _, e := range txwatches.For(platform, chat) {
@@ -438,10 +410,8 @@ func watching(platform string, chat int64, target string) bool {
     return false
 }
 
-// watchCmd watches what arg names. A bare /watch puts the chat in the
-// chats.Watch state, so the next plain message it sends is the argument; one
-// with an argument takes the state away. body is the update the watch is made
-// by — the one carrying the argument — which an address watch keeps.
+// watchCmd handles /watch. Without an argument it asks for one and leaves the
+// chat waiting for it. body is the update carrying the argument.
 func watchCmd(platform string, chat int64, arg string, body []byte) {
     if arg == "" {
         if err := chats.SetState(platform, chat, chats.Watch); err != nil { logging.Err("chat %d state: %v", chat, err) }
@@ -478,9 +448,8 @@ func watchCmd(platform string, chat int64, arg string, body []byte) {
     send(platform, chat, msg, nil)
 }
 
-// unwatch stops watching what arg names. A bare /unwatch puts the chat in the
-// chats.Unwatch state, so the next plain message it sends is the argument; one
-// with an argument takes the state away.
+// unwatch handles /unwatch. Without an argument it asks for one and leaves the
+// chat waiting for it.
 func unwatch(platform string, chat int64, arg string) {
     if arg == "" {
         if err := chats.SetState(platform, chat, chats.Unwatch); err != nil { logging.Err("chat %d state: %v", chat, err) }
@@ -580,19 +549,14 @@ func fees(platform string, chat int64) {
     send(platform, chat, msg + "\n\n<pre>" + strings.Join(lines, "\n") + "</pre>", nil)
 }
 
-// cached fees recommendation, recomputed every 10 minutes alongside
-// startMempoolFees so /fees can reply instantly and confEstimate can
-// pick up the current fee landscape without an RPC call.
+// feesMu guards the cached fee recommendation.
 var feesMu sync.Mutex
 var cachedFees recommendedFees
 var cachedFeesOK bool
 var cachedFeesCount int // number of mempool entries the fees were projected from
 
-// startMempoolSummary recomputes the mempool totals (output amount + fees) every
-// 10 minutes in the background and stores them so /mempool can reply instantly
-// with a ~-prefixed cached value instead of summing on every request. Each
-// recompute replaces the amount the rawtx frames have moved, and tells open
-// mempool pages.
+// startMempoolSummary recomputes the mempool totals every 10 minutes in the
+// background, so /mempool can answer from memory.
 func startMempoolSummary() {
     if !core.Enabled() { return }
     go func() {
@@ -611,23 +575,15 @@ func startMempoolSummary() {
     }()
 }
 
-// startMempoolFees recomputes the fee recommendations (projected blocks +
-// recommended fees) every 10 minutes and stores them so /fees can reply
-// instantly and confEstimate can use current mempool-based rates instead of
-// core's slow-to-react estimatesmartfee.
 // activeNodeWindow is how recently the node must have seen a peer for it to
-// count as active. A var so tests can shrink it.
+// count as active.
 var activeNodeWindow = 48 * time.Hour
 
 var networkMu sync.Mutex
 var cachedNetwork app.Network
 
-// startNetworkStats keeps the Mini App's Network card fresh. getnodeaddresses
-// returns every address the node knows — 65k entries and several megabytes on
-// mainnet — so this must never run in a request path.
-// startMarketUpdates pushes the Market card on a ticker. There is nothing to
-// recompute in the background — the card reads the rate history per request —
-// so this only sends the signal that tells open pages to re-fetch.
+// startMarketUpdates periodically tells open pages to fetch the Market card
+// again.
 func startMarketUpdates() {
     go func() {
         var t = time.NewTicker(10 * time.Minute)
@@ -638,9 +594,8 @@ func startMarketUpdates() {
     }()
 }
 
-// which woke it decides whether the peer count is re-scanned: a
-// block moves the height and nothing else here, and the scan is the
-// one expensive call (see refreshNetwork).
+// startNetworkStats keeps the Blockchain card fresh, on a ticker and on every
+// block. Only the ticker refreshes the node count.
 func startNetworkStats() {
     if !core.Enabled() { return }
     go func() {
@@ -662,12 +617,8 @@ func startNetworkStats() {
     }()
 }
 
-// resolveActiveNodes returns the "Active nodes" figure for the Network card.
-// The btcnodes.io crawl is the preferred source — it counts reachable, verified
-// nodes rather than gossip (see the btcnodes package for how long its count is
-// reused and trusted). Only when it has no count to trust does the node's own
-// getnodeaddresses scan take over; and if that too fails, prev — the last known
-// figure — is carried forward rather than showing a misleading 0.
+// resolveActiveNodes returns the "Active nodes" figure: the btcnodes.io count,
+// else the node's own address scan, else prev.
 func resolveActiveNodes(ctx context.Context, prev string) string {
     if n, ok := btcnodes.Count(ctx); ok { return group(n) }
     var addrs, aerr = core.GetNodeAddresses(ctx)
@@ -683,19 +634,8 @@ func resolveActiveNodes(ctx context.Context, prev string) string {
     return prev
 }
 
-// refreshNetwork rebuilds the Blockchain card and pushes it to any open page.
-//
-// withNodes gates the expensive calls behind the ticker. The "Active nodes"
-// figure prefers btcnodes.io's reachable-node crawl (see resolveActiveNodes),
-// and a new block asks for none of it, since the count barely moves between
-// blocks.
-//
-// A failed peer count must not blank the field or, worse, report 0 active
-// nodes — keep whatever we last knew.
-//
-// Addresses is how many hold a positive balance, which the addrbal scan
-// counts; until it has caught up with the chain the figure is only part of it,
-// so the field says nothing rather than something too small.
+// refreshNetwork rebuilds the Blockchain card and tells open pages. withNodes
+// also refreshes the active node count; otherwise the last known one is kept.
 func refreshNetwork(withNodes bool) {
     if !core.Enabled() { return }
     var ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
@@ -751,7 +691,7 @@ func startMempoolFees() {
     }()
 }
 
-// refreshFees recomputes the projection and pushes it to any open page.
+// refreshFees recomputes the fee recommendations and tells open pages.
 func refreshFees() {
     if !core.Enabled() { return }
     var ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
@@ -772,15 +712,12 @@ func refreshFees() {
     app.Notify("fees")
 }
 
-// mempoolSummaryLimit caps how many transactions /mempool will total up — above
-// it, the totals (which need the whole verbose mempool plus a fetch per tx) would
-// take too long, so the reply degrades to just size and count. A package var so
-// it's tunable/testable.
+// mempoolSummaryLimit caps how many transactions the mempool totals are
+// computed for.
 var mempoolSummaryLimit int64 = 20000
 
-// mempoolCmd replies with the current mempool size and transaction count, plus —
-// when the mempool is small enough to total up in reasonable time — the summed
-// output amount and summed fees of every mempool transaction, in sats and USD.
+// mempoolCmd handles /mempool: size, transaction count, flow rate and the
+// cached totals.
 func mempoolCmd(platform string, chat int64) {
     if !core.Enabled() {
         send(platform, chat, i18n(platform, chat).String("Bitcoin node connection is not configured"), nil)
@@ -818,11 +755,9 @@ func mempoolCmd(platform string, chat int64) {
     send(platform, chat, i18n(platform, chat).Sprintf("Mempool\n\n<pre>%s</pre>", joinAlign(pairs)), nil)
 }
 
-// mempoolTotals sums the fee (from the verbose mempool) and the output amount
-// (fetching each transaction, concurrently and bounded) across the whole
-// mempool. Individual tx churn — a tx confirmed or replaced between the two
-// passes — is tolerated (its outputs are just skipped); a context timeout means
-// the mempool was too large and returns ok=false so the reply shows "unavailable".
+// mempoolTotals sums the fees and output amounts of every mempool transaction.
+// Transactions that leave meanwhile are skipped; ok is false when it ran out
+// of time.
 func mempoolTotals(ctx context.Context) (amount, fee int64, ok bool) {
     var pool, err = core.RawMempoolVerbose(ctx)
     if err != nil { return 0, 0, false }
@@ -854,9 +789,8 @@ func mempoolTotals(ctx context.Context) (amount, fee int64, ok bool) {
     return amount, fee, true
 }
 
-// minersCmd replies with the top 10 mining pools by blocks mined over the window
-// the stats collector has processed, each with its total reward, fees, and an
-// estimated power draw (see the miners package).
+// minersCmd handles /miners: the top 10 mining pools with their blocks,
+// rewards, fees and estimated power draw.
 func minersCmd(platform string, chat int64) {
     var top = miners.Top(10)
     if len(top) == 0 {
@@ -872,19 +806,8 @@ func minersCmd(platform string, chat int64) {
     send(platform, chat, i18n(platform, chat).String("Top miners by blocks mined:") + "\n\n" + strings.Join(lines, "\n"), nil)
 }
 
-// marketCmd reports the current price, market capitalisation and 24h volume,
-// plus how the price has moved over several periods.
-//
-// Everything is read from the database: the price and its history from the rate
-// series, capitalisation and volume from the market snapshot the rates updater
-// stores on its 5-minute tick. Nothing here calls a third-party API, so the
-// command answers at storage speed and an API that is down or rate-limiting
-// costs a slightly stale figure rather than a failed reply.
-//
-// The changes are computed from the bot's own history — a daily series back to
-// 2009 plus live 5-minute samples — so any period can be answered without
-// another dependency, and the figures stay consistent with the USD values shown
-// elsewhere.
+// marketCmd handles /market: the price, market capitalisation, 24h volume and
+// the price changes over several periods, all read from the database.
 func marketCmd(platform string, chat int64) {
     var now, haveNow = rates.Last()
     var snapshot, haveSnapshot = rates.LastMarket()
@@ -931,8 +854,7 @@ func marketCmd(platform string, chat int64) {
 }
 
 // send replies in a chat on its platform, with a button for each id the text
-// shows, and logs it. Which ids get a button is decided here, so a message
-// carries the same keyboard on either platform.
+// shows, and logs it.
 func send(platform string, chat int64, text string, ids []string) {
     var ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
     defer cancel()
@@ -953,13 +875,11 @@ func send(platform string, chat int64, text string, ids []string) {
     logSent(platform, chat, text)
 }
 
-// maxButtons bounds how many buttons one message carries, so an /info on a
-// transaction with many addresses doesn't bury the message under a keyboard.
+// maxButtons bounds how many buttons one message carries.
 const maxButtons = 8
 
-// buttonIDs picks the ids that get a button, in order: duplicates, empties, the
-// "(non-standard)" placeholder outputs use, and anything over Telegram's
-// 64-byte callback_data are dropped, and at most maxButtons are kept.
+// buttonIDs picks the ids that get a button: in order, without duplicates,
+// empties, placeholders or ids over 64 bytes, and at most maxButtons.
 func buttonIDs(ids []string) []string {
     var seen = map[string]bool{}
     var out []string
@@ -972,31 +892,10 @@ func buttonIDs(ids []string) []string {
     return out
 }
 
-// minerChart backs the chart under the Mini App's miner page: what one pool mined in each day of the last 30, each week of the
-// last 13 or each month of the last 12, read out of the blocks table. The buckets
-// are calendar ones in UTC, so the last is the one still running; a week starts
-// on a Monday.
-//
-// Consumption needs every block in a bucket, not only the pool's: it is the pool's
-// share of the bucket's blocks at the difficulty its own blocks were mined at —
-// the same formula /miners applies to the whole history, through
-// miners.Consumption. The share is of all the blocks, unattributed ones included,
-// since those were mined by somebody.
-//
-// OK is false when the table holds no block in the period at all, which is a
-// collector that has not got there yet rather than a pool that mined nothing.
-//
-// where a month follows a day, and where it stands alone — Russian declines
-// the two differently ("14 мая" against "май 2026")
-//
-// blocks_ts is what makes this a range of the index rather than a scan of
-// every block on the chain
-//
-// a block stamped ahead of now lands in the last bucket, which is where
-// the search leaves anything past the last start
-//
-// the first, the last and the one in the middle: enough to read the
-// period off, and few enough not to collide at a phone's width
+// minerChart builds the chart under the miner page: one pool's blocks or
+// consumption per day, week or month, in UTC calendar buckets read from the
+// blocks table. Consumption is the pool's share of all the bucket's blocks at
+// their difficulty. OK is false when the table holds no block in the period.
 func minerChart(lang, name, data, period string, now time.Time) app.Chart {
     var out = app.Chart{Name: name, Data: data, Period: period}
     if db == nil { return out }
@@ -1092,13 +991,8 @@ func minerChart(lang, name, data, period string, now time.Time) app.Chart {
     return out
 }
 
-// niceTop is the top of a chart's scale: the smallest of 1, 2, 4, 6 or 8 times a
-// power of ten that holds v, so the scale and its half both read as round
-// numbers. A count's scale is at least 2, or its half would be half a block.
-//
-// A negative power is divided by rather than multiplied, because 10^-1 has no
-// exact float and 6 × it prints as 0.6000000000000001; 6 / 10 is the float
-// nearest 0.6, and so is what strconv prints back as "0.6".
+// niceTop is the top of a chart's scale: the smallest of 1, 2, 4, 6 or 8 times
+// a power of ten that holds v, and at least 2 for whole counts.
 func niceTop(v float64, whole bool) float64 {
     if whole && v < 2 { return 2 }
     if v <= 0 { return 1 }

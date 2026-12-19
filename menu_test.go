@@ -7,8 +7,7 @@ import "strings"
 import "testing"
 import "bitnsbot/telegram"
 
-// The menu and /start must list exactly the same commands with the same
-// descriptions — that is the whole point of driving both off `commands`.
+// The menu and /start list the same commands.
 func TestMenuMatchesStart(t *testing.T) {
     var sent []string
     var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,8 +34,7 @@ func TestMenuMatchesStart(t *testing.T) {
     }
 }
 
-// Every command the dispatcher answers must be in the menu, and vice versa —
-// otherwise the menu offers a command that does nothing, or hides a real one.
+// The menu has every command the dispatcher answers, and no others.
 func TestMenuCoversEveryDispatchedCommand(t *testing.T) {
     var dispatched = []string{"start", "info", "watch", "unwatch", "watches", "fees", "mempool", "miners", "market"}
     if len(commands) != len(dispatched) {
@@ -51,9 +49,7 @@ func TestMenuCoversEveryDispatchedCommand(t *testing.T) {
     }
 }
 
-// i18n-vet only sees string literals passed straight to i18n(...).String(), so
-// moving the /start lines into `commands` took them out of its reach. This
-// covers the same ground: every line translated in every language.
+// Every /start line is translated in every language.
 func TestCommandLinesTranslated(t *testing.T) {
     for lang, tr := range langTrans {
         for _, c := range commands {
@@ -64,8 +60,7 @@ func TestCommandLinesTranslated(t *testing.T) {
     }
 }
 
-// Telegram rejects the whole setMyCommands call if any entry breaks its limits,
-// which would silently leave the menu empty.
+// Every menu entry is within Telegram's limits.
 func TestMenuCommandsWithinTelegramLimits(t *testing.T) {
     for _, c := range commands {
         if c.name == "" || len(c.name) > 32 || strings.ToLower(c.name) != c.name || strings.HasPrefix(c.name, "/") {
@@ -80,9 +75,7 @@ func TestMenuCommandsWithinTelegramLimits(t *testing.T) {
     }
 }
 
-// Starting Telegram publishes the menus as one list per language: the default
-// (no language_code) plus one for each translation, each carrying that
-// language's descriptions.
+// The menu is registered once per language.
 func TestRegisterMenuPerLanguage(t *testing.T) {
     type menuCall struct {
         Commands []struct {

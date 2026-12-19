@@ -7,10 +7,7 @@ import "testing"
 import "bitnsbot/core"
 import "bitnsbot/addrstat"
 
-// seedAddrStat writes the record the collector would have gathered for one
-// address — the bucket's keys being the set. openDB has already given the
-// addrstat package the handle, and Get reads the bucket, so there is nothing to
-// Init here.
+// seedAddrStat writes one address's statistics row.
 func seedAddrStat(t *testing.T, addr string, s addrstat.Stat) {
     t.Helper()
     if err := openTestDB(filepath.Join(t.TempDir(), "bitnsbot.db")); err != nil { t.Fatalf("openTestDB: %v", err) }
@@ -21,13 +18,7 @@ func seedAddrStat(t *testing.T, addr string, s addrstat.Stat) {
     if err != nil { t.Fatal(err) }
 }
 
-// An address the collector follows is answered from its record — with no node at
-// all, which is what the stored statistics are for.
-//
-// the answer must not need one
-//
-// the count carries no trailing "+": this history is whole, where the live
-// path's is capped
+// An address with statistics is answered from them, with no node.
 func TestAddressAnsweredFromStatistics(t *testing.T) {
     var addr = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
     seedAddrStat(t, addr, addrstat.Stat{
@@ -54,9 +45,7 @@ func TestAddressAnsweredFromStatistics(t *testing.T) {
     }
 }
 
-// A record put into the bucket by hand carries no form, and the Type line names
-// it from the address instead — the form being a property of the address rather
-// than of what the chain did to it.
+// A row without a type gets the Type line from the address itself.
 func TestAddressTypeFromTheAddressWhenTheRecordHasNone(t *testing.T) {
     var addr = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
     seedAddrStat(t, addr, addrstat.Stat{Recv: 100, Txs: 1})
@@ -66,8 +55,7 @@ func TestAddressTypeFromTheAddressWhenTheRecordHasNone(t *testing.T) {
     if pairs[0][1] != "taproot (P2TR)" { t.Errorf("Type = %q, want taproot (P2TR)", pairs[0][1]) }
 }
 
-// The Mini App reads the same records through the same builder, so its address
-// page answers without a node too.
+// The Mini App's address page answers from the statistics without a node.
 func TestAppAddressPageUsesStatistics(t *testing.T) {
     var addr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
     seedAddrStat(t, addr, addrstat.Stat{Type: "segwit", Balance: 100000000, Recv: 100000000, Txs: 7})

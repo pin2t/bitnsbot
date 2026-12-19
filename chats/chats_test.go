@@ -16,9 +16,9 @@ func open(t *testing.T) *sql.DB {
     return handle
 }
 
-// A chat's first update makes its row and is the only createMsg it ever keeps; later
-// ones move the last time and the count, and change the language only when they
-// report one. The same number on the other platform is another chat.
+// The first update makes the row and its createMsg; later ones move only the
+// last time, the count and the language. The same number on the other platform
+// is another chat.
 func TestUpdateRecordsChat(t *testing.T) {
     open(t)
     var before = time.Now().Unix()
@@ -45,9 +45,7 @@ func TestUpdateRecordsChat(t *testing.T) {
     if _, ok, _ = Get("tg", 7); ok { t.Fatal("a chat never seen has a row") }
 }
 
-// The language is in the table, not only in the cache in front of it, so it
-// outlives a restart — which is what puts a notification sent after one in the
-// reader's language.
+// The language outlives a restart.
 func TestLanguageSurvivesRestart(t *testing.T) {
     var handle = open(t)
     if err := Update("tg", 1, "ru", nil); err != nil { t.Fatal(err) }
@@ -56,8 +54,7 @@ func TestLanguageSurvivesRestart(t *testing.T) {
     if got := Language("tg", 2); got != "" { t.Fatalf("unknown chat's language %q", got) }
 }
 
-// A state is taken once: only by the state it is, and only by one of several
-// updates handled at once.
+// A state is taken once, and only by its own name.
 func TestTakeState(t *testing.T) {
     open(t)
     if err := Update("tg", 1, "", nil); err != nil { t.Fatal(err) }
@@ -83,9 +80,7 @@ func TestTakeState(t *testing.T) {
     if c, _, _ := Get("tg", 1); c.State != "" { t.Fatalf("state left %q", c.State) }
 }
 
-// A state set longer ago than stateTTL is not taken: it is reverted to none, so
-// the message in hand is not read as the answer and nothing is left pending.
-// SetState stamps stateAt, and taking or expiring a state stamps it again.
+// A state older than stateTTL is cleared but not taken.
 func TestTakeExpires(t *testing.T) {
     var handle = open(t)
     if err := Update("tg", 1, "", nil); err != nil { t.Fatal(err) }
@@ -104,8 +99,8 @@ func TestTakeExpires(t *testing.T) {
     if ok, err := Take("tg", 1, Info); !ok || err != nil { t.Fatalf("did not take a state inside the TTL: %v %v", ok, err) }
 }
 
-// A table from before the rename still calls createMsg body: Init renames the
-// column, keeping what it holds, and a second Init leaves it as it is.
+// Init renames the body column to createMsg, keeping its data, and can run
+// again.
 func TestInitRenamesBody(t *testing.T) {
     var handle, err = sql.Open("sqlite", filepath.Join(t.TempDir(), "chats.db"))
     if err != nil { t.Fatal(err) }

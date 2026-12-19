@@ -1,17 +1,13 @@
-// Command csvimport loads CSV files into a SQLite database, one table per file —
-// the way a table built elsewhere (a rich list, an abandoned-coins ranking) is
-// handed to the bot.
+// Command csvimport loads CSV files into a SQLite database, one table per
+// file.
 //
 // Usage:
 //
 //	csvimport -db bitnsbot.sqlite active.csv abandoned.csv rich.csv
 //
-// Each file lands in the table its own name gives — active.csv into active — and
-// its header row names the columns the values go into. A table that is not there
-// yet is created with those columns, the first of them its primary key, so a
-// key,value export becomes a key,value table. An existing table is merged into
-// rather than replaced: a row whose key the file names is overwritten, one it
-// does not name is left alone.
+// The file's name gives the table and its header row the columns. A missing
+// table is created, the first column its primary key. An existing one is
+// merged into: a row whose key the file names is overwritten.
 package main
 
 import "database/sql"
@@ -28,11 +24,7 @@ import "bitnsbot/logging"
 var dbPath = flag.String("db", "", "path to the SQLite database (required; created when missing)")
 var batch = flag.Int("batch", 100000, "rows per write transaction")
 
-// every file is checked before anything is written, so a mistyped name is
-// reported instead of leaving half the import done
-//
-// busy_timeout, so importing into the database of a bot that is running waits
-// for its writes rather than failing on them
+// main checks that every file exists and then imports them in turn.
 func main() {
     flag.Usage = func() {
         fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s -db <database> <file.csv> [file.csv ...]\n", os.Args[0])
@@ -56,36 +48,21 @@ func main() {
     }
 }
 
-// tableName is the file's own name without its extension, so active.csv names
-// the active table and a path says nothing about where the rows go.
+// tableName is the file's name without its directory and extension.
 func tableName(path string) string {
     var base = filepath.Base(path)
     return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-// quote makes a name from a file or a header safe to put in a statement: SQLite
-// quotes an identifier in double quotes and escapes one inside by doubling it.
+// quote makes a name safe to put in a statement as an identifier.
 func quote(name string) string {
     return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// importFile reads one file into one table, committing every -batch rows. That
-// is not atomic, and deliberately: a chain-sized table does not fit in one
-// transaction, and since a row is written by key the whole file can simply be
-// imported again after a failure.
-//
-// The header is required, and a bad one is fatal: a column with no name, or the
-// same one twice, is a file whose meaning is not known. A header naming a column
-// an existing table does not have fails when the statement is prepared, before a
-// row is written.
-//
-// The table is created up front, so an empty file still leaves it behind rather
-// than depending on there being a batch to write. Its columns carry no type, so a
-// value is stored as the CSV's text, exactly as the file has it; an existing
-// table's own column types convert it the way SQLite converts anything inserted.
-//
-// The update names every column but the key, and a header with nothing but the
-// key has nothing to update, so an existing row is left as it is.
+// importFile reads one file into one table, creating it when missing and
+// committing every -batch rows. A header with an empty or repeated column is
+// an error. It returns how many rows were written and how many of them
+// overwrote one.
 func importFile(db *sql.DB, path, name string) (int, int, error) {
     var f, err = os.Open(path)
     if err != nil { return 0, 0, err }
@@ -137,12 +114,8 @@ func importFile(db *sql.DB, path, name string) (int, int, error) {
     }
 }
 
-// write commits one batch and reports how many of its rows landed on a key the
-// table already held — the count is what tells a merge into a populated table
-// apart from a fresh load, which is the one thing this tool can silently get
-// wrong. It is what the batch did not add: an upsert reports a change for an
-// insert and an update alike, so the table's size before and after is what tells
-// them apart.
+// write commits one batch and reports how many of its rows were already in the
+// table.
 func write(db *sql.DB, name, insert string, rows [][]string) (int, error) {
     var tx, err = db.Begin()
     if err != nil { return 0, err }

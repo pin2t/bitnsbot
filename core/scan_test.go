@@ -6,17 +6,13 @@ import "testing"
 import "time"
 import "bitnsbot/core"
 
-// TestScanTxOutSetTiming measures scantxoutset against a real node for 10, 100,
-// 1000 and 10000 addresses at once, printing how long each scan took and what
-// it found. It is skipped unless CORE_URL names a node, with CORE_COOKIE (or
-// CORE_USER and CORE_PASS) its credentials; each scan walks the whole UTXO set,
-// minutes on mainnet, so run it with a long -timeout:
+// TestScanTxOutSetTiming measures scantxoutset against a real node for 10,
+// 100, 1000 and 10000 addresses paid by the newest blocks. It is skipped
+// unless CORE_URL names a node, with CORE_COOKIE (or CORE_USER and CORE_PASS)
+// its credentials:
 //
-//     CORE_URL=http://127.0.0.1:8332 CORE_COOKIE=~/.bitcoin/.cookie \
-//         go test -run TestScanTxOutSetTiming -v -timeout 2h ./core/
-//
-// The addresses are the ones paid by the newest blocks, walking back from the
-// tip until there are enough distinct ones, so most of them hold coins now.
+//	CORE_URL=http://127.0.0.1:8332 CORE_COOKIE=~/.bitcoin/.cookie \
+//	go test -run TestScanTxOutSetTiming -v -timeout 2h ./core/
 func TestScanTxOutSetTiming(t *testing.T) {
     var url = os.Getenv("CORE_URL")
     if url == "" { t.Skip("CORE_URL is not set") }
