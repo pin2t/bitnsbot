@@ -45,24 +45,20 @@ type Options struct {
 }
 
 // Server is one server Serve started: a handler on an address, for a host.
+// Every server on one address holds the same listening socket and
+// http.Server, which the first of them bound, and is kept under the same key.
 type Server struct {
     opt     Options
     host    string
     handler http.Handler
     cert    *cert
-    l       *listener
-    mu      sync.Mutex
-    closed  bool
-    active  sync.WaitGroup
-}
-
-// listener is one bound address and the servers sharing it.
-type listener struct {
-    addr    string
+    key     string
     secure  bool
     ln      net.Listener
     srv     *http.Server
-    servers []*Server
+    mu      sync.Mutex
+    closed  bool
+    active  sync.WaitGroup
 }
 
 // cert is a certificate and key pair read from files, and when each was last
@@ -76,12 +72,13 @@ type cert struct {
     loaded   *tls.Certificate
 }
 
-// mu guards listeners and every listener's servers.
+// mu guards servers.
 var mu sync.RWMutex
 
-// listeners is every address bound, by the address as Listen wrote it. One
-// asking for port 0 is never here: each such Serve binds a port of its own.
-var listeners = map[string]*listener{}
+// servers is every server started, by the address it shares: the address as
+// Listen wrote it, or for one asking for port 0 the address bound, so each
+// such Serve has a port, and a key, of its own.
+var servers = map[string][]*Server{}
 
 // parse splits a listen address into whether it is HTTPS and the address to
 // bind. Anything but http:// and https:// is refused rather than read as a
@@ -156,23 +153,24 @@ func Serve(opt Options, h http.Handler) (*Server, error) {
     }
     mu.Lock()
     defer mu.Unlock()
-    if l := listeners[addr]; l != nil {
-        for _, other := range l.servers {
+    if _, port, _ := net.SplitHostPort(addr); port != "0" && len(servers[addr]) > 0 {
+        var first = servers[addr][0]
+        for _, other := range servers[addr] {
             if err := conflict(addr, other.opt, opt); err != nil { return nil, err }
         }
-        s.l = l
-        l.servers = append(l.servers, s)
+        s.key, s.secure, s.ln, s.srv = addr, first.secure, first.ln, first.srv
+        servers[addr] = append(servers[addr], s)
         s.logListening()
         return s, nil
     }
     var ln, err = net.Listen("tcp", addr)
     if err != nil { return nil, fmt.Errorf("%s: %w", opt.Name, err) }
-    var l = &listener{addr: addr, secure: secure, ln: ln, servers: []*Server{s}}
-    l.srv = &http.Server{Handler: l}
-    if secure { l.srv.TLSConfig = &tls.Config{GetCertificate: l.certificate, MinVersion: tls.VersionTLS12} }
-    s.l = l
-    if _, port, _ := net.SplitHostPort(addr); port != "0" { listeners[addr] = l }
-    go l.serve()
+    s.key, s.secure, s.ln = addr, secure, ln
+    if _, port, _ := net.SplitHostPort(addr); port == "0" { s.key = ln.Addr().String() }
+    s.srv = &http.Server{Handler: http.HandlerFunc(s.dispatch)}
+    if secure { s.srv.TLSConfig = &tls.Config{GetCertificate: s.certificate, MinVersion: tls.VersionTLS12} }
+    servers[s.key] = []*Server{s}
+    go s.listen()
     s.logListening()
     return s, nil
 }
@@ -186,7 +184,7 @@ func (s *Server) logListening() {
 }
 
 // Addr is the address s is bound to: the port picked, when Listen asked for 0.
-func (s *Server) Addr() string { return s.l.ln.Addr().String() }
+func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // serve hands a request to s's handler, counting it in flight, unless s has
 // begun shutting down.
@@ -205,7 +203,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 // Shutdown stops s taking requests, runs OnShutdown, and waits for the
 // requests in flight, or for ctx. The last server on an address closes the
-// listener with it, and waits for its connections as http.Server.Shutdown
+// socket with it, and waits for its connections as http.Server.Shutdown
 // does; the others leave it serving the rest. A second call does nothing.
 func (s *Server) Shutdown(ctx context.Context) error {
     s.mu.Lock()
@@ -217,7 +215,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
     s.mu.Unlock()
     if s.opt.OnShutdown != nil { s.opt.OnShutdown() }
     var errs []error
-    if s.l.remove(s) { errs = append(errs, s.l.srv.Shutdown(ctx)) }
+    if s.remove() { errs = append(errs, s.srv.Shutdown(ctx)) }
     var done = make(chan struct{})
     go func() {
         s.active.Wait()
@@ -231,53 +229,58 @@ func (s *Server) Shutdown(ctx context.Context) error {
     return errors.Join(errs...)
 }
 
-// remove takes s off its listener and reports whether it was the last there,
+// remove takes s off its address and reports whether it was the last there,
 // in which case the address is forgotten too, so a later Serve binds it anew.
-func (l *listener) remove(s *Server) bool {
+func (s *Server) remove() bool {
     mu.Lock()
     defer mu.Unlock()
-    for i, other := range l.servers {
+    var rest = servers[s.key]
+    for i, other := range rest {
         if other == s {
-            l.servers = append(l.servers[:i], l.servers[i+1:]...)
+            rest = append(rest[:i:i], rest[i+1:]...)
             break
         }
     }
-    if len(l.servers) > 0 { return false }
-    if listeners[l.addr] == l { delete(listeners, l.addr) }
+    if len(rest) > 0 {
+        servers[s.key] = rest
+        return false
+    }
+    delete(servers, s.key)
     return true
 }
 
-// serve accepts connections until the listener is shut down. Failing any
+// listen accepts connections until the socket is shut down. Failing any
 // other way leaves every server on the address deaf, so it is fatal — under
 // systemd, a restart.
-func (l *listener) serve() {
+func (s *Server) listen() {
     var err error
-    if l.secure {
-        err = l.srv.ServeTLS(l.ln, "", "")
+    if s.secure {
+        err = s.srv.ServeTLS(s.ln, "", "")
     } else {
-        err = l.srv.Serve(l.ln)
+        err = s.srv.Serve(s.ln)
     }
-    if err != nil && !errors.Is(err, http.ErrServerClosed) { logging.Fatal("listening on %s: %v", l.addr, err) }
+    if err != nil && !errors.Is(err, http.ErrServerClosed) { logging.Fatal("listening on %s: %v", s.key, err) }
 }
 
-// ServeHTTP routes a request to the server for the host it names. A host no
-// server here answers is 421 Misdirected Request: the connection reached the
-// right address for some other name.
-func (l *listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-    var s = l.route(hostname(r.Host))
-    if s == nil {
+// dispatch routes a request on s's address to the server for the host it
+// names. A host no server there answers is 421 Misdirected Request: the
+// connection reached the right address for some other name.
+func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
+    var to = s.route(hostname(r.Host))
+    if to == nil {
         http.Error(w, "no server for this host", http.StatusMisdirectedRequest)
         return
     }
-    s.serve(w, r)
+    to.serve(w, r)
 }
 
-// route is the server answering host: the one naming it, or one naming none.
-func (l *listener) route(host string) *Server {
+// route is the server on s's address answering host: the one naming it, or
+// one naming none.
+func (s *Server) route(host string) *Server {
     mu.RLock()
     defer mu.RUnlock()
-    for _, s := range l.servers {
-        if s.host == "" || s.host == host { return s }
+    for _, other := range servers[s.key] {
+        if other.host == "" || other.host == host { return other }
     }
     return nil
 }
@@ -292,19 +295,20 @@ func hostname(host string) string {
 // server alone on its address serves its own whatever the name, so a client
 // that sends none still gets a handshake; with several, only a name one of
 // them answers does.
-func (l *listener) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-    var c = l.certFor(hostname(hello.ServerName))
-    if c == nil { return nil, fmt.Errorf("no certificate for %q on %s", hello.ServerName, l.addr) }
+func (s *Server) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+    var c = s.certFor(hostname(hello.ServerName))
+    if c == nil { return nil, fmt.Errorf("no certificate for %q on %s", hello.ServerName, s.key) }
     return c.get()
 }
 
-// certFor is the certificate of the server answering name.
-func (l *listener) certFor(name string) *cert {
+// certFor is the certificate of the server on s's address answering name.
+func (s *Server) certFor(name string) *cert {
     mu.RLock()
     defer mu.RUnlock()
-    if len(l.servers) == 1 { return l.servers[0].cert }
-    for _, s := range l.servers {
-        if s.host == name { return s.cert }
+    var all = servers[s.key]
+    if len(all) == 1 { return all[0].cert }
+    for _, other := range all {
+        if other.host == name { return other.cert }
     }
     return nil
 }
